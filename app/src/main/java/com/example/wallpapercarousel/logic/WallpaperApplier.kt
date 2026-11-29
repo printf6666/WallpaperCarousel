@@ -45,7 +45,13 @@ object WallpaperApplier {
             .filter { WallpaperStore.file(context, it).exists() }
         val pool = all.filter { Prefs.wallpaperGroup(context, it) == groupId }
         if (pool.isEmpty()) {
-            Log.i(TAG, "current group $groupId has no wallpaper, skip")
+            val groupName = groups.firstOrNull { it.id == groupId }?.name ?: "当前壁纸集"
+            Log.i(TAG, "group $groupId ($groupName) has no wallpaper, skip this round")
+            Prefs.setLastNote(context, "「$groupName」还没有壁纸，本轮已跳过")
+            // 关键：这一轮没换成，也必须把下一次闹钟排上。
+            // 否则「组被删空 / 组里的图删光」之后轮换链会永久断掉，
+            // 用户加回图片也不会有任何反应，只能手动点「立即换一张」才可能接上。
+            if (reschedule) RotationScheduler.scheduleNext(context)
             return false
         }
 
@@ -68,9 +74,12 @@ object WallpaperApplier {
         val ok = apply(context, WallpaperStore.file(context, name), Prefs.getCrop(context, name))
         if (ok) {
             Prefs.setLastName(context, name)
+            Prefs.setLastNote(context, "")
             // 同步更新旧索引，兼容仍按索引读取的历史逻辑
             val gi = Prefs.getWallpaperNames(context).indexOf(name)
             if (gi >= 0) Prefs.setLastIndex(context, gi)
+        } else {
+            Prefs.setLastNote(context, "上次替换失败，已重排，稍后自动重试")
         }
 
         if (reschedule) RotationScheduler.scheduleNext(context)

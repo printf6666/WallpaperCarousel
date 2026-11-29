@@ -88,6 +88,14 @@ object Prefs {
     fun setLastApplied(ctx: Context, v: String) =
         sp(ctx).edit().putString("last_applied", v).apply()
 
+    /**
+     * 最近一次轮换的"说明"：空壁纸集跳过、替换失败等。
+     * 成功换图后会被清空，所以界面上有内容就说明上一次不是正常换的。
+     */
+    fun getLastNote(ctx: Context) = sp(ctx).getString("last_note", "") ?: ""
+    fun setLastNote(ctx: Context, v: String) =
+        sp(ctx).edit().putString("last_note", v).apply()
+
     // ── 壁纸集（分组） ──
 
     /** 进程内缓存：分组结构小、读取频繁（每张壁纸都要查归属），避免反复解析 JSON */

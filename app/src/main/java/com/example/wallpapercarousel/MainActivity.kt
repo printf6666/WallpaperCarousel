@@ -193,6 +193,8 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     }
     var nextAt by remember { mutableStateOf(Prefs.getNextTriggerAt(ctx)) }
     var lastApplied by remember { mutableStateOf(Prefs.getLastApplied(ctx)) }
+    // 上一次轮换的"异常说明"（空组跳过 / 替换失败）；正常换图后为空
+    var lastNote by remember { mutableStateOf(Prefs.getLastNote(ctx)) }
     // 当前正在使用的壁纸文件名（按名字记，换序/删删除都不会失效）
     var currentName by remember {
         mutableStateOf(
@@ -299,6 +301,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         currentGroupId = Prefs.currentGroupId(ctx)
         nextAt = Prefs.getNextTriggerAt(ctx)
         lastApplied = Prefs.getLastApplied(ctx)
+        lastNote = Prefs.getLastNote(ctx)
         currentName = Prefs.getLastName(ctx)
         refreshPermissions()
     }
@@ -474,10 +477,9 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             val ok = withContext(Dispatchers.IO) {
                 WallpaperApplier.applyNext(ctx, reschedule = false)
             }
-            if (ok) {
-                if (settings.enabled) RotationScheduler.scheduleNext(ctx)
-                refresh()
-            }
+            if (ok && settings.enabled) RotationScheduler.scheduleNext(ctx)
+            // 无论成功与否都刷新一次：失败/空组时界面要能看到原因
+            refresh()
             val gid = Prefs.currentGroupId(ctx)
             val groupEmpty = wallpapers.none { Prefs.wallpaperGroup(ctx, it) == gid }
             val msg = when {
@@ -502,8 +504,10 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             }
             if (ok) {
                 Prefs.setLastName(ctx, name)
+                Prefs.setLastNote(ctx, "")
                 currentName = name
                 lastApplied = Prefs.getLastApplied(ctx)
+                lastNote = ""
                 Toast.makeText(ctx, okText, Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(ctx, "应用失败，请重试", Toast.LENGTH_SHORT).show()
@@ -657,6 +661,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                             Text("自动轮换", style = MaterialTheme.typography.titleMedium)
                             val status = when {
                                 !settings.enabled -> "已停用"
+                                wallpapers.isEmpty() -> "已暂停 · 还没有壁纸"
                                 nextAt > 0 -> "运行中 · 下次更换 ${fmt.format(Date(nextAt))}"
                                 else -> "运行中"
                             }
@@ -670,6 +675,14 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                                     "上次应用：$lastApplied",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            // 只在"上一轮没正常换成"时出现，成功换图后自动消失
+                            if (lastNote.isNotEmpty()) {
+                                Text(
+                                    lastNote,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
                                 )
                             }
                         }
@@ -1134,6 +1147,25 @@ fun CropDialog(
         )
     }
 
+    /**
+     * 把某个轴上的偏移夹到"内容始终盖满视口"的范围内。
+     *
+     * 注意：不能直接写 `value.coerceIn(view - content, 0f)`。
+     * `coverScale` 是两次除法再乘回来，浮点误差会让 content 比 view 小一点点
+     * （例如 2345.9998 对 2346），此时 `view - content` 是 +0.0002，和上限 0f
+     * 组成一个"空区间"，`coerceIn` 会抛 IllegalArgumentException —— 表现为
+     * "某些尺寸的图在裁剪页一拖动就闪退"（捏合放大时 content 明显大于视口，所以不崩）。
+     *
+     * 这里显式处理两种边界：内容比视口小 → 居中（offset 为 0 或正数一半）；
+     * 否则才夹取，且保证 min <= 0 <= max。
+     */
+    fun clampAxis(value: Float, view: Int, content: Float): Float {
+        if (value.isNaN()) return 0f
+        val v = view.toFloat()
+        if (content <= v) return (v - content) / 2f   // 盖不满：摆中间，不允许拖动
+        return value.coerceIn(v - content, 0f)
+    }
+
     // 首次布局后：有历史裁剪就还原，否则居中铺满
     LaunchedEffect(bmp, viewSize) {
         val img = bmp ?: return@LaunchedEffect
@@ -1202,10 +1234,14 @@ fun CropDialog(
                                 val anchor = (centroid - offset) / oldScale
                                 val w = img.width * newScale
                                 val h = img.height * newScale
-                                val nx = (centroid.x - anchor.x * newScale + pan.x)
-                                    .coerceIn(viewSize.width - w, 0f)
-                                val ny = (centroid.y - anchor.y * newScale + pan.y)
-                                    .coerceIn(viewSize.height - h, 0f)
+                                val nx = clampAxis(
+                                    centroid.x - anchor.x * newScale + pan.x,
+                                    viewSize.width, w
+                                )
+                                val ny = clampAxis(
+                                    centroid.y - anchor.y * newScale + pan.y,
+                                    viewSize.height, h
+                                )
                                 zoom = newZoom
                                 offset = Offset(nx, ny)
                                 cleared = false
