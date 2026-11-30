@@ -74,6 +74,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke as StrokeStyle
@@ -145,6 +146,7 @@ private val TEXT_SIZE_PRESETS = listOf(0.05f, 0.075f, 0.11f, 0.16f)
 
 private val HANDLE_ROTATE = Color(0xFFFB8C00)
 private val HANDLE_SCALE = Color(0xFF1E88E5)
+private val HANDLE_DELETE = Color(0xFFE53935)
 
 private val BG_SOLIDS = listOf(
     "纯白" to BoardBackground(Color(0xFFFFFFFF)),
@@ -241,6 +243,18 @@ fun DrawBoardScreen(
     fun commit(newDoc: DrawDoc) {
         recordUndo(docState.value)
         docState.value = newDoc
+    }
+
+    /** 删除当前选中的对象：选中框左上角圆形按钮、浮动条「删除」共用这一条路径 */
+    fun deleteSelection() {
+        val sel = selection ?: return
+        val d = docState.value
+        when (sel) {
+            is Selection.Image -> commit(d.copy(images = d.images.filterNot { it.id == sel.id }))
+            is Selection.Shape -> commit(d.copy(shapes = d.shapes.filterNot { it.id == sel.id }))
+            is Selection.Text -> commit(d.copy(texts = d.texts.filterNot { it.id == sel.id }))
+        }
+        selection = null
     }
 
     fun undo() {
@@ -500,6 +514,7 @@ fun DrawBoardScreen(
 
                                 DrawTool.SELECT -> {
                                     val handleR = 24.dp.toPx()
+                                    val deleteR = 22.dp.toPx()
                                     var mode: TransformMode? = null
                                     val curSel = selNow.value
                                     if (curSel != null) {
@@ -507,6 +522,14 @@ fun DrawBoardScreen(
                                         if (rect != null) {
                                             val rot = selectionRotation(curSel, docState.value)
                                             val c = rect.center
+                                            // 左上角圆形删除按钮优先于所有拖动/缩放：点中直接删，不会误拖
+                                            if (hasDeleteHandle(curSel) &&
+                                                (down.position - deleteHandlePos(rect, rot))
+                                                    .getDistance() <= deleteR
+                                            ) {
+                                                deleteSelection()
+                                                return@awaitEachGesture
+                                            }
                                             val rotateHandle = rotatePoint(Offset(rect.right, rect.top), c, rot)
                                             val scaleHandle = rotatePoint(Offset(rect.right, rect.bottom), c, rot)
                                             mode = when {
@@ -679,16 +702,7 @@ fun DrawBoardScreen(
                             }
                         }
                     },
-                    onDelete = {
-                        val sel = selection ?: return@SelectionBar
-                        val d = docState.value
-                        when (sel) {
-                            is Selection.Image -> commit(d.copy(images = d.images.filterNot { it.id == sel.id }))
-                            is Selection.Shape -> commit(d.copy(shapes = d.shapes.filterNot { it.id == sel.id }))
-                            is Selection.Text -> commit(d.copy(texts = d.texts.filterNot { it.id == sel.id }))
-                        }
-                        selection = null
-                    }
+                    onDelete = { deleteSelection() }
                 )
             }
         }
@@ -1300,7 +1314,39 @@ private fun DrawScope.drawSelectionBox(sel: Selection, doc: DrawDoc, w: Float, h
     drawCircle(HANDLE_ROTATE, r, rh, style = StrokeStyle(2.4.dp.toPx()))
     drawCircle(Color.White, r, sh)
     drawCircle(HANDLE_SCALE, r, sh, style = StrokeStyle(2.4.dp.toPx()))
+
+    // 左上角圆形删除按钮：图形和图片才有，点一下直接删
+    if (hasDeleteHandle(sel)) {
+        val dr = 12.dp.toPx()
+        val dp = deleteHandlePos(rect, rot)
+        drawCircle(Color.White, dr, dp)
+        drawCircle(HANDLE_DELETE, dr, dp, style = StrokeStyle(2.4.dp.toPx()))
+        val k = dr * 0.42f
+        val lw = 2.2.dp.toPx()
+        drawLine(
+            HANDLE_DELETE,
+            Offset(dp.x - k, dp.y - k),
+            Offset(dp.x + k, dp.y + k),
+            lw,
+            StrokeCap.Round
+        )
+        drawLine(
+            HANDLE_DELETE,
+            Offset(dp.x - k, dp.y + k),
+            Offset(dp.x + k, dp.y - k),
+            lw,
+            StrokeCap.Round
+        )
+    }
 }
+
+/** 左上角删除按钮只给图形和图片；文字用底部浮动条删 */
+private fun hasDeleteHandle(sel: Selection): Boolean =
+    sel is Selection.Image || sel is Selection.Shape
+
+/** 删除按钮圆心：未旋转的左上角绕中心旋转后的位置 */
+private fun deleteHandlePos(rect: Rect, rot: Float): Offset =
+    rotatePoint(rect.topLeft, rect.center, rot)
 
 // ── 几何 ──
 
