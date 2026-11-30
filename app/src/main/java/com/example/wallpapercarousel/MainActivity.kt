@@ -842,14 +842,9 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text("后台运行保障", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "只使用 Android 标准能力，不依赖任何品牌定制功能；各系统的省电策略不同，按需完成下面的设置即可。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             when {
