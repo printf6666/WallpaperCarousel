@@ -12,13 +12,13 @@ android {
 
     defaultConfig {
         applicationId = "com.example.wallpapercarousel"
-        minSdk = 29          // Android 10+，覆盖 ColorOS 16
+        minSdk = 29          // Android 10+
         targetSdk = 35
 
         // ── 真实语义化版本号（不再用日期）──
         // 发版时只改这三个数字：功能更新动 minor，修 bug 动 patch（一天发多次也能正确递增）
         val appMajor = 1
-        val appMinor = 18
+        val appMinor = 19
         val appPatch = 0
         versionName = "$appMajor.$appMinor.$appPatch"
 

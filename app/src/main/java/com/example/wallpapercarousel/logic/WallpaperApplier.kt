@@ -16,7 +16,10 @@ import java.io.File
 import java.io.FileInputStream
 
 /**
- * 选下一张并应用到系统壁纸（仅桌面）
+ * 选下一张并应用到系统壁纸（仅桌面）。
+ *
+ * 只使用 Android 标准的 WallpaperManager 接口：不读取厂商标识、不判断 ROM、
+ * 不调用任何厂商私有能力，所有系统走同一条尺寸计算与失败回退策略。
  */
 object WallpaperApplier {
 
@@ -153,7 +156,7 @@ object WallpaperApplier {
                 Log.e(TAG, "set wallpaper failed (attempt $attempt)", t)
             }
 
-            // 不主动 recycle：交给 GC，避免个别 ROM 异步读取位图时损坏壁纸
+            // 不主动 recycle：交给 GC，避免系统异步读取位图时损坏壁纸
             if (attempt < 2) {
                 try {
                     Thread.sleep(700)
@@ -165,10 +168,10 @@ object WallpaperApplier {
         false
     }
 
-    /** 记录本次应用的尺寸、耗时与系统回读结果（用于排查 ROM 二次裁剪） */
+    /** 记录本次应用的尺寸、耗时与系统回读结果（用于排查系统二次裁剪） */
     private fun recordApplied(context: Context, wm: WallpaperManager, target: IntArray, via: String) {
         val applied = "${target[0]}×${target[1]}"
-        // 读回系统实际存储的尺寸：不一致说明该 ROM 又做了二次裁剪/缩放
+        // 读回系统实际存储的尺寸：不一致说明系统又做了二次裁剪/缩放
         val stored = storedWallpaperSize(wm)
         val storedText = stored?.let { "${it[0]}×${it[1]}" }
         Log.i(
@@ -188,7 +191,7 @@ object WallpaperApplier {
 
     /**
      * 读回系统实际存储的壁纸位图尺寸（只读文件头，不解码像素）。
-     * 用于验证 setBitmap 之后 ROM 有没有再动手脚，失败返回 null。
+     * 用于验证 setBitmap 之后系统有没有再动手脚，失败返回 null。
      */
     private fun storedWallpaperSize(wm: WallpaperManager): IntArray? = try {
         wm.getWallpaperFile(WallpaperManager.FLAG_SYSTEM)?.use { pfd ->
@@ -206,17 +209,17 @@ object WallpaperApplier {
     }
 
     /**
-     * 壁纸位图的尺寸：严格等于屏幕分辨率（自然方向），不使用其它任何来源。
+     * 壁纸位图的尺寸：严格等于屏幕自然分辨率，与系统品牌、桌面实现、当前旋转方向都无关。
      *
      * 系统绘制桌面壁纸时按 scale = max(屏宽/图宽, 屏高/图高) 缩放并居中绘制：
      * - 图与屏幕同尺寸 → scale = 1，画面 1:1，正常；
-     * - 图比屏幕宽（例如 2 倍宽）→ scale 仍为 1（由高度决定），但只显示中间一段，
-     *   观感就是"被放大了两倍"。
+     * - 图比屏幕宽（例如某些桌面会声明约 2 倍屏宽的期望值，表示壁纸"可滚动"）→
+     *   高度决定 scale，水平方向只显示中间一段，观感就是"被放大了两倍"。
      *
-     * 特别注意 **不能** 用 WallpaperManager.getDesiredMinimumWidth/Height()：
-     * ColorOS 启动器会声明约 2 倍屏宽的期望值（表示壁纸"可滚动"），但它实际渲染
-     * 并不滚动而是居中裁剪，按该值出图会导致整张壁纸被放大一倍。
-     * 期望值只写进日志和界面诊断，不参与计算。
+     * 因此这里**不**使用 WallpaperManager.getDesiredMinimumWidth/Height()：
+     * 不同桌面对"期望尺寸"的解释并不一致（有的表示可滚动，有的只是历史遗留值），
+     * 按它出图会让同一张图在不同系统上得到不同的裁剪结果。统一按屏幕尺寸出图，
+     * 所有 Android 设备都得到同一套可预期的观感；期望值只写进日志用于诊断。
      *
      * 尺寸还必须与当前旋转方向无关：自动轮换在后台广播里执行，可能正处于横屏应用
      * 甚至息屏状态，若按"当前旋转方向"取尺寸就会生成一张横图（如 2400×1080），
@@ -230,10 +233,10 @@ object WallpaperApplier {
     /**
      * 屏幕分辨率（自然方向：竖屏设备返回 宽<=高），与当前旋转方向无关。
      *
-     * 依次尝试：Display.getRealMetrics（逻辑真实尺寸，含系统栏区域）
+     * 依次尝试：Display.getRealMetrics（默认显示器的逻辑真实尺寸，含系统栏区域）
      * → Display.getMode（物理面板尺寸）→ displayMetrics 兜底。
      * 不使用 WindowManager.defaultDisplay：后台/息屏上下文里它可能抛异常
-     * 或返回旋转后的尺寸。
+     * 或返回旋转后的尺寸；也不使用窗口尺寸，避免分屏/悬浮窗时取到半屏大小。
      */
     @Suppress("DEPRECATION")
     private fun naturalScreenSize(context: Context): IntArray {

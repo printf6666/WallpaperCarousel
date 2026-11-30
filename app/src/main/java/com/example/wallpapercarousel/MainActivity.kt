@@ -53,6 +53,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -88,10 +89,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.wallpapercarousel.data.Prefs
+import com.example.wallpapercarousel.draw.DraftMeta
+import com.example.wallpapercarousel.draw.DraftStore
 import com.example.wallpapercarousel.data.WallpaperStore
 import com.example.wallpapercarousel.logic.RotationScheduler
 import com.example.wallpapercarousel.logic.WallpaperApplier
 import com.example.wallpapercarousel.logic.WallpaperCache
+import com.example.wallpapercarousel.ui.DraftListScreen
 import com.example.wallpapercarousel.ui.DrawBoardScreen
 import com.example.wallpapercarousel.ui.GroupCard
 import com.example.wallpapercarousel.ui.GroupEditDialog
@@ -219,10 +223,16 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     var movingWallpaper by remember { mutableStateOf<String?>(null) }
     var tipsExpanded by remember { mutableStateOf(false) }
 
-    // 0 = 壁纸，1 = 创作（画板），2 = 我的
+    // 0 = 壁纸，1 = 创作（副本列表 / 画板），2 = 我的
     var tab by remember { mutableStateOf(0) }
-    // 画板草稿放在这一层：切 tab 不会丢，只有退出 App 才清
+    // 当前打开的画板内容。真正落盘在 DraftStore，这里只是内存中的工作副本
     val drawDoc = remember { mutableStateOf(com.example.wallpapercarousel.draw.DrawDoc()) }
+    // null = 停在副本列表；非 null = 正在编辑这个副本
+    var draftOpenId by remember { mutableStateOf<String?>(null) }
+    var draftName by remember { mutableStateOf("") }
+    var drafts by remember { mutableStateOf<List<DraftMeta>>(emptyList()) }
+    var renamingDraft by remember { mutableStateOf<DraftMeta?>(null) }
+    var deletingDraft by remember { mutableStateOf<DraftMeta?>(null) }
 
     // 当前展示中的协议/隐私页（null 表示没打开）
     var legalDoc by remember { mutableStateOf<LegalDoc?>(null) }
@@ -236,7 +246,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     // 系统权限状态：必须是 State，否则从系统设置页返回后不会触发重组，界面一直停在旧状态
     var canExact by remember { mutableStateOf(RotationScheduler.canScheduleExact(ctx)) }
     var ignoringBattery by remember { mutableStateOf(isIgnoringBatteryOpt(ctx)) }
-    // 每次回到前台 +1，驱动下面的一次性补查（部分 ROM 权限状态更新有延迟）
+    // 每次回到前台 +1，驱动下面的一次性补查（部分系统的权限状态更新有延迟）
     var resumeTick by remember { mutableStateOf(0) }
 
     // ── 壁纸集 ──
@@ -458,6 +468,68 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         }
     }
 
+    // ── 画板副本 ──
+
+    fun createDraft() {
+        scope.launch {
+            val meta = withContext(Dispatchers.IO) { DraftStore.create(ctx) }
+            drawDoc.value = com.example.wallpapercarousel.draw.DrawDoc()
+            draftName = meta.name
+            draftOpenId = meta.id
+            drafts = withContext(Dispatchers.IO) { DraftStore.list(ctx) }
+        }
+    }
+
+    fun openDraft(meta: DraftMeta) {
+        scope.launch {
+            val d = withContext(Dispatchers.IO) { DraftStore.load(ctx, meta.id) }
+            drawDoc.value = d
+            draftName = meta.name
+            draftOpenId = meta.id
+        }
+    }
+
+    /** 退出画板：先存盘再回列表，画到一半的内容不会丢 */
+    fun closeDraft() {
+        val id = draftOpenId ?: return
+        val doc = drawDoc.value
+        val n = draftName
+        draftOpenId = null
+        scope.launch {
+            withContext(Dispatchers.IO) { DraftStore.save(ctx, id, n, doc) }
+            drafts = withContext(Dispatchers.IO) { DraftStore.list(ctx) }
+            Toast.makeText(ctx, "已保存到「$n」", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // 首次进入创作页时把副本列表读出来
+    LaunchedEffect(tab) {
+        if (tab == 1 && draftOpenId == null) {
+            drafts = withContext(Dispatchers.IO) { DraftStore.list(ctx) }
+        }
+    }
+
+    // 退到后台也存一次：避免"切出去被系统杀掉"导致这一版内容丢失
+    val draftLifecycle = LocalLifecycleOwner.current
+    DisposableEffect(draftOpenId) {
+        val id = draftOpenId
+        if (id == null) {
+            onDispose { }
+        } else {
+            val obs = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP) {
+                    val doc = drawDoc.value
+                    val n = draftName
+                    scope.launch {
+                        withContext(Dispatchers.IO) { DraftStore.save(ctx, id, n, doc) }
+                    }
+                }
+            }
+            draftLifecycle.lifecycle.addObserver(obs)
+            onDispose { draftLifecycle.lifecycle.removeObserver(obs) }
+        }
+    }
+
     // 消费系统分享进来的图片：复制进壁纸库、刷新列表，然后清空信号避免重复处理
     val incomingShare by sharedUris.collectAsState()
     LaunchedEffect(incomingShare) {
@@ -493,7 +565,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    // 从系统设置页返回后补查几次：部分 ROM 的权限 app-op 有几百毫秒延迟，
+    // 从系统设置页返回后补查几次：部分系统的权限 app-op 有几百毫秒延迟，
     // 只查一次会出现"明明点了允许、界面还写着未授权"，必须再进一次才变
     LaunchedEffect(resumeTick) {
         if (resumeTick == 0) return@LaunchedEffect
@@ -628,29 +700,17 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     }
 
     fun requestIgnoreBatteryOpt() {
-        try {
-            ctx.startActivity(
-                Intent(
-                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                    Uri.parse("package:${ctx.packageName}")
-                )
-            )
-        } catch (e: Exception) {
-            Toast.makeText(ctx, "无法打开设置页面", Toast.LENGTH_SHORT).show()
-        }
+        openSystemSettings(
+            ctx,
+            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, packageUri(ctx))
+        )
     }
 
     fun requestExactAlarm() {
-        try {
-            ctx.startActivity(
-                Intent(
-                    Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                    Uri.parse("package:${ctx.packageName}")
-                )
-            )
-        } catch (e: Exception) {
-            Toast.makeText(ctx, "无法打开设置页面", Toast.LENGTH_SHORT).show()
-        }
+        openSystemSettings(
+            ctx,
+            Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, packageUri(ctx))
+        )
     }
 
     val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
@@ -664,8 +724,8 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
 
     Scaffold(
         bottomBar = {
-            // 创作页是全屏画板，不需要底栏（画板自己带顶部操作条 + 底部工具条）
-            if (tab != 1) {
+            // 画板是全屏的，不需要底栏（画板自己带顶部操作条）；副本列表要保留底栏
+            if (!(tab == 1 && draftOpenId != null)) {
                 // 自定义紧凑底栏：高度压到 52dp + 系统手势区，比 NavigationBar 的 80dp 矮不少
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -778,27 +838,36 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                 }
             }
 
-            // ── 后台保活 ──
+            // ── 后台运行保障 ──
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text("后台保活", style = MaterialTheme.typography.titleMedium)
+                    Text("后台运行保障", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "只使用 Android 标准能力，不依赖任何品牌定制功能；各系统的省电策略不同，按需完成下面的设置即可。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            if (canExact) "精确闹钟：已授权" else "精确闹钟：未授权",
+                            when {
+                                Build.VERSION.SDK_INT < 31 -> "精确闹钟：系统无需额外授权"
+                                canExact -> "精确闹钟：已授权"
+                                else -> "精确闹钟：未授权"
+                            },
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (!canExact) {
+                        if (Build.VERSION.SDK_INT >= 31 && !canExact) {
                             TextButton(onClick = { requestExactAlarm() }) { Text("去授权") }
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            if (ignoringBattery) "电池优化：已忽略" else "电池优化：受限制",
+                            if (ignoringBattery) "电池优化：已加入白名单" else "电池优化：未加入白名单",
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -808,14 +877,14 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                         }
                     }
                     TextButton(onClick = { tipsExpanded = !tipsExpanded }) {
-                        Text(if (tipsExpanded) "收起设置指引" else "ColorOS 设置指引")
+                        Text(if (tipsExpanded) "收起设置指引" else "后台运行设置指引")
                     }
                     if (tipsExpanded) {
                         Text(
-                            "1. 设置 → 应用 → 壁纸轮播 → 自启动：允许\n" +
-                                "2. 设置 → 电池 → 本应用 → 允许后台运行 / 不优化\n" +
-                                "3. 最近任务中下拉本应用卡片，锁定后台\n" +
-                                "4. 若偶尔延迟，多为 Doze 深度休眠所致，属正常现象",
+                            "1. 系统设置 → 应用管理 → 壁纸轮播 → 允许自启动 / 后台活动\n" +
+                                "2. 系统设置 → 电池 → 本应用 → 关闭省电限制 / 允许后台运行\n" +
+                                "3. 最近任务界面锁定本应用，避免被一键清理\n" +
+                                "4. 不同品牌菜单名称不同，以系统实际显示为准",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -937,14 +1006,32 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             Spacer(Modifier.height(24.dp))
         }
         } else if (tab == 1) {
-            DrawBoardScreen(
-                docState = drawDoc,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                onExit = { tab = 0 },
-                onSave = { bmp -> saveArtwork(bmp) }
-            )
+            val openId = draftOpenId
+            if (openId == null) {
+                DraftListScreen(
+                    drafts = drafts,
+                    onCreate = { createDraft() },
+                    onOpen = { openDraft(it) },
+                    onRename = { renamingDraft = it },
+                    onDelete = { deletingDraft = it },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                )
+            } else {
+                // key(openId)：换副本时重建整个画板，撤销栈/选区/工具状态不能串到另一份稿子上
+                key(openId) {
+                    DrawBoardScreen(
+                        docState = drawDoc,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(padding),
+                        title = draftName,
+                        onExit = { closeDraft() },
+                        onSave = { bmp -> saveArtwork(bmp) }
+                    )
+                }
+            }
         } else {
             ProfileScreen(
                 versionName = versionName,
@@ -962,6 +1049,61 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     // ── 用户协议 / 隐私政策 / 开源许可 ──
     legalDoc?.let { doc ->
         LegalDocPage(doc = doc, onClose = { legalDoc = null })
+    }
+
+    // ── 副本重命名 ──
+    renamingDraft?.let { meta ->
+        var text by remember(meta.id) { mutableStateOf(meta.name) }
+        AlertDialog(
+            onDismissRequest = { renamingDraft = null },
+            title = { Text("重命名副本") },
+            text = {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { if (it.length <= 24) text = it },
+                    singleLine = true,
+                    label = { Text("名称") }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = text.isNotBlank(),
+                    onClick = {
+                        val n = text.trim()
+                        renamingDraft = null
+                        scope.launch {
+                            withContext(Dispatchers.IO) { DraftStore.rename(ctx, meta.id, n) }
+                            if (draftOpenId == meta.id) draftName = n
+                            drafts = withContext(Dispatchers.IO) { DraftStore.list(ctx) }
+                        }
+                    }
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingDraft = null }) { Text("取消") }
+            }
+        )
+    }
+
+    // ── 删除副本 ──
+    deletingDraft?.let { meta ->
+        AlertDialog(
+            onDismissRequest = { deletingDraft = null },
+            title = { Text("删除副本") },
+            text = { Text("「${meta.name}」和里面的内容会一起删除，无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deletingDraft = null
+                    scope.launch {
+                        withContext(Dispatchers.IO) { DraftStore.delete(ctx, meta.id) }
+                        drafts = withContext(Dispatchers.IO) { DraftStore.list(ctx) }
+                    }
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingDraft = null }) { Text("取消") }
+            }
+        )
     }
 
     // ── 裁剪预览页 ──
@@ -1415,7 +1557,34 @@ fun CropDialog(
     }
 }
 
-/** 是否已在系统电池优化白名单里（拿不到 PowerManager 时按"受限制"处理） */
+/** 当前应用的设置页 package: URI */
+private fun packageUri(context: Context): Uri = Uri.parse("package:${context.packageName}")
+
+/**
+ * 打开系统设置页。
+ *
+ * 各系统对设置 ACTION 的支持程度不同：个别系统没有实现某个 ACTION 时会抛异常。
+ * 这里先尝试目标页，失败则退回到"应用详情"页，让用户仍能手动找到自启动 /
+ * 电池 / 闹钟权限，而不是只弹一句"打不开"。
+ */
+private fun openSystemSettings(context: Context, intent: Intent) {
+    try {
+        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return
+    } catch (ignored: Exception) {
+        // 该系统的设置页没有实现这个 ACTION，走下面的兜底
+    }
+    try {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri(context))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    } catch (ignored: Exception) {
+        Toast.makeText(context, "无法打开设置页面，请手动前往系统设置", Toast.LENGTH_SHORT).show()
+    }
+}
+
+/** 是否已在系统电池优化白名单里（拿不到 PowerManager 时按"未加入"处理） */
 private fun isIgnoringBatteryOpt(context: Context): Boolean = try {
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false

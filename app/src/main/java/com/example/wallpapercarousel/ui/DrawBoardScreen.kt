@@ -97,6 +97,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -204,6 +205,8 @@ fun DrawBoardScreen(
     /** 画板内容由上层持有：切到「壁纸」再切回来，草稿不会丢 */
     docState: MutableState<DrawDoc>,
     modifier: Modifier = Modifier,
+    /** 顶部标题，显示当前副本名 */
+    title: String = "画板",
     onExit: () -> Unit = {},
     onSave: (Bitmap) -> Unit,
 ) {
@@ -363,7 +366,13 @@ fun DrawBoardScreen(
             IconButton(onClick = onExit, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.Filled.ArrowBack, contentDescription = "返回", modifier = Modifier.size(20.dp))
             }
-            Text("画板", style = MaterialTheme.typography.titleSmall)
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 90.dp)
+            )
             Spacer(Modifier.weight(1f))
             BarAction("撤销", enabled = undoStack.isNotEmpty()) { undo() }
             BarAction("重做", enabled = redoStack.isNotEmpty()) { redo() }
@@ -394,7 +403,7 @@ fun DrawBoardScreen(
                 },
                 enabled = !saving,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
-            ) { Text(if (saving) "保存中" else "保存") }
+            ) { Text(if (saving) "保存中" else "存为壁纸") }
         }
 
         // ── 操作提示（固定高度，避免出现/消失时画板跳动）──
