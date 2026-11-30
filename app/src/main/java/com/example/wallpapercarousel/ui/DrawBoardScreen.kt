@@ -52,6 +52,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -153,6 +154,9 @@ private enum class TransformMode { MOVE, ROTATE, SCALE }
 /** 四档粗细，相对画板宽度（0.3% ~ 2.2%） */
 private val WIDTH_PRESETS = listOf(0.0035f, 0.007f, 0.013f, 0.022f)
 
+/** 一次最多挑几张图贴到画板（系统选择器的上限通常就是 9） */
+private const val MAX_PICK_IMAGES = 9
+
 /** 字号档位，相对画板宽度 */
 private val TEXT_SIZE_PRESETS = listOf(0.05f, 0.075f, 0.11f, 0.16f)
 
@@ -208,7 +212,10 @@ fun DrawBoardScreen(
     /** 顶部标题，显示当前副本名 */
     title: String = "画板",
     onExit: () -> Unit = {},
+    /** 存进应用壁纸库（参与桌面轮换） */
     onSave: (Bitmap) -> Unit,
+    /** 导出到系统相册（Pictures/壁纸轮播） */
+    onExport: (Bitmap) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -237,6 +244,8 @@ fun DrawBoardScreen(
     var textDraft by remember { mutableStateOf<TextDraft?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    // 保存方式选择：存壁纸库 / 导出到相册
+    var showSaveSheet by remember { mutableStateOf(false) }
 
     val target = remember { WallpaperApplier.targetSizePx(ctx) }
     val boardAspect = target[0].toFloat() / target[1].toFloat()
@@ -330,16 +339,46 @@ fun DrawBoardScreen(
         tool = DrawTool.SELECT
     }
 
-    val pickGallery = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    /** 渲染成目标尺寸的图片，再交给上层（存壁纸库 / 导出相册） */
+    fun renderAndSave(toLibrary: Boolean) {
+        if (docState.value.isEmpty) {
+            Toast.makeText(ctx, "画板还是空的", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (saving) return
+        showSaveSheet = false
+        saving = true
         scope.launch {
-            val bmp = withContext(Dispatchers.IO) { decodeUriForBoard(ctx, uri) }
-            if (bmp == null) {
-                Toast.makeText(ctx, "这张图片无法读取", Toast.LENGTH_SHORT).show()
+            try {
+                val bmp = withContext(Dispatchers.IO) {
+                    DrawRenderer.render(docState.value, target[0], target[1])
+                }
+                if (toLibrary) onSave(bmp) else onExport(bmp)
+            } catch (t: Throwable) {
+                Toast.makeText(ctx, "保存失败，请重试", Toast.LENGTH_SHORT).show()
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    /** 一次可以选多张：选完逐张解码后依次贴上画板（每张错开一点，不会完全重叠） */
+    val pickGallery = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(MAX_PICK_IMAGES)
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            val bmps = withContext(Dispatchers.IO) {
+                uris.mapNotNull { decodeUriForBoard(ctx, it) }
+            }
+            if (bmps.isEmpty()) {
+                Toast.makeText(ctx, "这些图片都无法读取", Toast.LENGTH_SHORT).show()
             } else {
-                addImage(bmp)
+                bmps.forEach { addImage(it) }
+                val failed = uris.size - bmps.size
+                if (failed > 0) {
+                    Toast.makeText(ctx, "有 $failed 张读取失败", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -382,28 +421,10 @@ fun DrawBoardScreen(
                 tint = MaterialTheme.colorScheme.error
             ) { confirmClear = true }
             Button(
-                onClick = {
-                    if (doc.isEmpty) {
-                        Toast.makeText(ctx, "画板还是空的", Toast.LENGTH_SHORT).show()
-                    } else if (!saving) {
-                        saving = true
-                        scope.launch {
-                            try {
-                                val bmp = withContext(Dispatchers.IO) {
-                                    DrawRenderer.render(docState.value, target[0], target[1])
-                                }
-                                onSave(bmp)
-                            } catch (t: Throwable) {
-                                Toast.makeText(ctx, "保存失败，请重试", Toast.LENGTH_SHORT).show()
-                            } finally {
-                                saving = false
-                            }
-                        }
-                    }
-                },
+                onClick = { showSaveSheet = true },
                 enabled = !saving,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
-            ) { Text(if (saving) "保存中" else "存为壁纸") }
+            ) { Text(if (saving) "保存中" else "保存") }
         }
 
         // ── 操作提示（固定高度，避免出现/消失时画板跳动）──
@@ -864,20 +885,56 @@ fun DrawBoardScreen(
         }
     }
 
+    // ── 保存方式：存壁纸库 / 导出到相册 ──
+    if (showSaveSheet) {
+        ModalBottomSheet(onDismissRequest = { showSaveSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("保存作品", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "按屏幕分辨率渲染成一张图片",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(4.dp))
+                SaveTargetRow(
+                    title = "存为壁纸",
+                    desc = "加入壁纸库，参与桌面自动轮换",
+                    onClick = { renderAndSave(toLibrary = true) }
+                )
+                SaveTargetRow(
+                    title = "导出到相册",
+                    desc = "保存到手机相册 Pictures/壁纸轮播",
+                    onClick = { renderAndSave(toLibrary = false) }
+                )
+                Spacer(Modifier.height(4.dp))
+            }
+        }
+    }
+
     // ── 壁纸库选择 ──
     if (showLibrary) {
         WallpaperPickerDialog(
             onDismiss = { showLibrary = false },
-            onPick = { name ->
+            onPick = { names ->
                 showLibrary = false
                 scope.launch {
-                    val bmp = withContext(Dispatchers.IO) {
-                        decodeFileForBoard(WallpaperStore.file(ctx, name))
+                    val bmps = withContext(Dispatchers.IO) {
+                        names.mapNotNull { decodeFileForBoard(WallpaperStore.file(ctx, it)) }
                     }
-                    if (bmp == null) {
-                        Toast.makeText(ctx, "这张壁纸无法读取", Toast.LENGTH_SHORT).show()
+                    if (bmps.isEmpty()) {
+                        Toast.makeText(ctx, "这些壁纸都无法读取", Toast.LENGTH_SHORT).show()
                     } else {
-                        addImage(bmp)
+                        bmps.forEach { addImage(it) }
+                        val failed = names.size - bmps.size
+                        if (failed > 0) {
+                            Toast.makeText(ctx, "有 $failed 张读取失败", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             }
@@ -1414,13 +1471,39 @@ private fun TextEditDialog(
 
 // ── 壁纸库选择弹窗 ──
 
+/** 保存方式的一行：标题 + 一句说明，整行可点 */
+@Composable
+private fun SaveTargetRow(title: String, desc: String, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = shape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(onClick = onClick)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                desc,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
 @Composable
 private fun WallpaperPickerDialog(
     onDismiss: () -> Unit,
-    onPick: (String) -> Unit,
+    onPick: (List<String>) -> Unit,
 ) {
     val ctx = LocalContext.current
     val names = remember { Prefs.getWallpaperNames(ctx) }
+    // 勾选顺序不影响结果，用集合语义的列表即可
+    val selected = remember { mutableStateListOf<String>() }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1436,7 +1519,7 @@ private fun WallpaperPickerDialog(
             Column(modifier = Modifier.padding(16.dp)) {
                 Text("从壁纸库选择", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "点一张就加到画板上，之后可以拖动、旋转和缩放",
+                    "可以一次选多张，点右下角「添加」一起贴上画板",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1461,16 +1544,32 @@ private fun WallpaperPickerDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(names, key = { it }) { n ->
-                            LibraryThumb(name = n, onClick = { onPick(n) })
+                            LibraryThumb(
+                                name = n,
+                                selected = n in selected,
+                                onClick = {
+                                    if (n in selected) selected.remove(n) else selected.add(n)
+                                }
+                            )
                         }
                     }
                 }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(onClick = onDismiss) { Text("取消") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { onPick(selected.toList()) },
+                        enabled = selected.isNotEmpty()
+                    ) {
+                        Text(
+                            if (selected.isEmpty()) "添加" else "添加 ${selected.size} 张"
+                        )
+                    }
                 }
             }
         }
@@ -1478,18 +1577,23 @@ private fun WallpaperPickerDialog(
 }
 
 @Composable
-private fun LibraryThumb(name: String, onClick: () -> Unit) {
+private fun LibraryThumb(name: String, selected: Boolean, onClick: () -> Unit) {
     val ctx = LocalContext.current
     val bmp by produceState<Bitmap?>(null, name) {
         value = withContext(Dispatchers.IO) {
             BitmapUtil.decodeScaled(WallpaperStore.file(ctx, name).absolutePath, 200)
         }
     }
+    val shape = RoundedCornerShape(8.dp)
     Box(
         modifier = Modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
+            .then(
+                if (selected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, shape)
+                else Modifier
+            )
             .clickable(onClick = onClick)
     ) {
         bmp?.let {
@@ -1499,6 +1603,24 @@ private fun LibraryThumb(name: String, onClick: () -> Unit) {
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+        }
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
         }
     }
 }
@@ -1724,7 +1846,7 @@ private fun rotateSelection(doc: DrawDoc, sel: Selection, deg: Float): DrawDoc =
 // ── 图片解码 ──
 
 /** 从相册读一张图，最长边压到 1600 以内（画板用，太大没必要，也省内存） */
-private fun decodeUriForBoard(ctx: Context, uri: Uri, maxSide: Int = 1600): Bitmap? {
+private fun decodeUriForBoard(ctx: Context, uri: Uri, maxSide: Int = 1280): Bitmap? {
     return try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         ctx.contentResolver.openInputStream(uri)?.use {
@@ -1743,7 +1865,7 @@ private fun decodeUriForBoard(ctx: Context, uri: Uri, maxSide: Int = 1600): Bitm
 }
 
 /** 从壁纸库文件读一张图，同样压到最长边 1600 以内 */
-private fun decodeFileForBoard(file: java.io.File, maxSide: Int = 1600): Bitmap? {
+private fun decodeFileForBoard(file: java.io.File, maxSide: Int = 1280): Bitmap? {
     return try {
         if (!file.exists()) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

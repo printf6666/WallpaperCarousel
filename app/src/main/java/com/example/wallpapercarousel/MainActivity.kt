@@ -104,6 +104,7 @@ import com.example.wallpapercarousel.ui.LegalDoc
 import com.example.wallpapercarousel.ui.LegalDocPage
 import com.example.wallpapercarousel.ui.ProfileScreen
 import com.example.wallpapercarousel.util.BitmapUtil
+import com.example.wallpapercarousel.util.GalleryExport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -465,6 +466,19 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             prewarm(listOf(name))
             val gname = Prefs.groups(ctx).firstOrNull { it.id == gid }?.name ?: "当前壁纸集"
             Toast.makeText(ctx, "已保存到「$gname」", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** 画板作品：导出到手机相册（Pictures/壁纸轮播），不进壁纸库 */
+    fun exportArtwork(bitmap: Bitmap) {
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { GalleryExport.save(ctx, bitmap) }
+            bitmap.recycle()
+            Toast.makeText(
+                ctx,
+                if (ok) "已导出到相册「Pictures/壁纸轮播」" else "导出失败，请重试",
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -1023,7 +1037,8 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                             .padding(padding),
                         title = draftName,
                         onExit = { closeDraft() },
-                        onSave = { bmp -> saveArtwork(bmp) }
+                        onSave = { bmp -> saveArtwork(bmp) },
+                        onExport = { bmp -> exportArtwork(bmp) }
                     )
                 }
             }
