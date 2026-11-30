@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,6 +42,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -73,6 +76,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -87,6 +91,7 @@ import com.example.wallpapercarousel.data.WallpaperStore
 import com.example.wallpapercarousel.logic.RotationScheduler
 import com.example.wallpapercarousel.logic.WallpaperApplier
 import com.example.wallpapercarousel.logic.WallpaperCache
+import com.example.wallpapercarousel.ui.DrawBoardScreen
 import com.example.wallpapercarousel.ui.GroupCard
 import com.example.wallpapercarousel.ui.GroupEditDialog
 import com.example.wallpapercarousel.ui.GroupSortPage
@@ -209,6 +214,11 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     // 排序页里点缩略图 → 移动到其它壁纸集
     var movingWallpaper by remember { mutableStateOf<String?>(null) }
     var tipsExpanded by remember { mutableStateOf(false) }
+
+    // 0 = 壁纸，1 = 创作（画板）
+    var tab by remember { mutableStateOf(0) }
+    // 画板草稿放在这一层：切 tab 不会丢，只有退出 App 才清
+    val drawDoc = remember { mutableStateOf(com.example.wallpapercarousel.draw.DrawDoc()) }
 
     // 系统权限状态：必须是 State，否则从系统设置页返回后不会触发重组，界面一直停在旧状态
     var canExact by remember { mutableStateOf(RotationScheduler.canScheduleExact(ctx)) }
@@ -413,6 +423,26 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     /** 新加的壁纸进"当前应用的组" */
     fun assignToGroup(names: List<String>, groupId: String) {
         names.forEach { Prefs.setWallpaperGroup(ctx, it, groupId) }
+    }
+
+    /** 画板作品：写入壁纸库，并归属到当前正在应用的壁纸集 */
+    fun saveArtwork(bitmap: Bitmap) {
+        scope.launch {
+            val name = withContext(Dispatchers.IO) { WallpaperStore.addBitmap(ctx, bitmap) }
+            if (name == null) {
+                Toast.makeText(ctx, "保存失败，请重试", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            bitmap.recycle()
+            Prefs.setWallpaperNames(ctx, Prefs.getWallpaperNames(ctx) + name)
+            val gid = Prefs.currentGroupId(ctx)
+            Prefs.setWallpaperGroup(ctx, name, gid)
+            refresh()
+            if (Prefs.load(ctx).enabled) RotationScheduler.scheduleNext(ctx)
+            prewarm(listOf(name))
+            val gname = Prefs.groups(ctx).firstOrNull { it.id == gid }?.name ?: "当前壁纸集"
+            Toast.makeText(ctx, "已保存到「$gname」", Toast.LENGTH_SHORT).show()
+        }
     }
 
     // 消费系统分享进来的图片：复制进壁纸库、刷新列表，然后清空信号避免重复处理
@@ -620,28 +650,38 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     }
 
     Scaffold(
-        topBar = {
-            TopAppBar(title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("壁纸轮播")
-                    // 侧载安装容易装错包，标题旁直接显示当前版本，方便核对
-                    val vName = remember {
-                        runCatching {
-                            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
-                        }.getOrNull().orEmpty()
-                    }
-                    if (vName.isNotEmpty()) {
-                        Text(
-                            "v$vName",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 8.dp)
-                        )
+        bottomBar = {
+            // 创作页是全屏画板，不需要底栏（画板自己带顶部操作条 + 底部工具条）
+            if (tab == 0) {
+                // 自定义紧凑底栏：高度压到 52dp + 系统手势区，比 NavigationBar 的 80dp 矮不少
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    tonalElevation = 2.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .height(52.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BottomTab(
+                            selected = tab == 0,
+                            icon = Icons.Filled.Home,
+                            label = "壁纸"
+                        ) { tab = 0 }
+                        BottomTab(
+                            selected = tab == 1,
+                            icon = Icons.Filled.Create,
+                            label = "创作"
+                        ) { tab = 1 }
                     }
                 }
-            })
+            }
         },
     ) { padding ->
+        if (tab == 0) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -875,8 +915,34 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                 }
             }
 
+            // 版本号放在页面最底部（原来在标题栏，标题栏为了省空间去掉了）
+            val versionName = remember {
+                runCatching {
+                    ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+                }.getOrNull().orEmpty()
+            }
+            if (versionName.isNotEmpty()) {
+                Text(
+                    "v$versionName",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
             // 右下角不再有 FAB，底部只留一点呼吸空间
             Spacer(Modifier.height(24.dp))
+        }
+        } else {
+            DrawBoardScreen(
+                docState = drawDoc,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                onExit = { tab = 0 },
+                onSave = { bmp -> saveArtwork(bmp) }
+            )
         }
     }
 
@@ -1018,6 +1084,37 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                 TextButton(onClick = { pendingDeleteGroup = null }) { Text("取消") }
             }
         )
+    }
+}
+
+/** 紧凑底栏的一个 tab：图标 + 文字，选中时染主题色 */
+@Composable
+private fun BottomTab(
+    selected: Boolean,
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val tint = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.size(6.dp))
+        Text(label, style = MaterialTheme.typography.labelLarge, color = tint)
     }
 }
 
