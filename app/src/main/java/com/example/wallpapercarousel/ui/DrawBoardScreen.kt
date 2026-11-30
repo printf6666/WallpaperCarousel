@@ -9,6 +9,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,15 +22,16 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,21 +40,26 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -217,6 +228,8 @@ fun DrawBoardScreen(
     var showPicker by remember { mutableStateOf(false) }
     var showBackground by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
+    // 工具抽屉：所有画笔/颜色/粗细/插图入口都收在这里，画布不再被常驻工具条挤压
+    var toolsOpen by remember { mutableStateOf(false) }
     var showLibrary by remember { mutableStateOf(false) }
     var textDraft by remember { mutableStateOf<TextDraft?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -293,6 +306,8 @@ fun DrawBoardScreen(
     }
 
     BackHandler { onExit() }
+    // 抽屉开着时返回键先收抽屉，不要直接退出画板（后注册的 handler 优先）
+    BackHandler(enabled = toolsOpen) { toolsOpen = false }
 
     // ── 添加图片 ──
     fun addImage(bmp: Bitmap) {
@@ -395,14 +410,14 @@ fun DrawBoardScreen(
         )
 
         // ── 画板 ──
+        // 容器本身不留边距（抽屉要贴屏幕边缘滑出），边距改成算在画板尺寸里
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp),
+                .fillMaxWidth(),
             contentAlignment = Alignment.Center
         ) {
-            val boardW = minOf(maxWidth, maxHeight * boardAspect)
+            val boardW = minOf(maxWidth - 16.dp, (maxHeight - 4.dp) * boardAspect)
             val boardH = boardW / boardAspect
 
             Box(
@@ -705,117 +720,74 @@ fun DrawBoardScreen(
                     onDelete = { deleteSelection() }
                 )
             }
-        }
-
-        // ── 底部工具条 ──
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            // 工具 5×2 网格：10 个工具全部一眼可见，不用横滑去找
-            listOf(
-                listOf(DrawTool.PEN, DrawTool.MARKER, DrawTool.HIGHLIGHTER, DrawTool.ERASER, DrawTool.SELECT),
-                listOf(DrawTool.LINE, DrawTool.RECT, DrawTool.OVAL, DrawTool.ARROW, DrawTool.TEXT),
-            ).forEach { row ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    row.forEach { t ->
-                        ToolChip(
-                            label = t.label,
-                            selected = tool == t,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                tool = t
-                                if (t != DrawTool.SELECT) selection = null
-                            }
-                        )
-                    }
-                }
-            }
-
-            // 属性行：左边（颜色/粗细）可横滑，右边「图片 / 背景」固定在屏幕边缘，
-            // 不然小屏上永远要滑到最右才找得到这两个入口
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // 当前色 + 最近用色
-                Box(
+            // ── 抽屉入口：浮在画布右下角，不占布局高度 ──
+            if (!toolsOpen) {
+                // 选中对象时底部会浮出操作条，把入口抬上去，避免两者压在一起
+                val selBarVisible = tool == DrawTool.SELECT && selection != null
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shadowElevation = 6.dp,
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(color)
-                        .border(2.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), CircleShape)
-                        .clickable { showPicker = true }
-                )
-                if (recentColors.isNotEmpty()) {
-                    recentColors.take(5).forEach { c ->
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(c)
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                                .clickable { pickColor(c) }
+                        .align(Alignment.BottomEnd)
+                        .padding(
+                            end = 12.dp,
+                            bottom = if (selBarVisible) 62.dp else 12.dp
                         )
-                    }
-                }
-
-                Divider()
-
-                // 粗细四档
-                WIDTH_PRESETS.forEach { w ->
-                    val selected = abs(widthFrac - w) < 0.0005f
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                else Color.Transparent
-                            )
-                            .clickable { widthFrac = w },
-                        contentAlignment = Alignment.Center
+                        .clip(RoundedCornerShape(50))
+                        .clickable { toolsOpen = true }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size((6 + w * 700).dp.coerceAtMost(20.dp))
+                                .size(16.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    if (selected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                .background(color)
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                    CircleShape
                                 )
                         )
+                        Spacer(Modifier.width(7.dp))
+                        Text(tool.label, style = MaterialTheme.typography.labelLarge)
                     }
                 }
-
-                if (tool.shape != null) {
-                    Divider()
-                    ToolChip(
-                        label = if (filled) "实心" else "描边",
-                        selected = filled,
-                        onClick = { filled = !filled }
-                    )
-                }
-
             }
 
-            Divider()
-            Spacer(Modifier.width(8.dp))
-            ToolChip(label = "图片", selected = false) { showAdd = true }
-            Spacer(Modifier.width(6.dp))
-            ToolChip(label = "背景", selected = false) { showBackground = true }
+            // ── 工具抽屉：遮罩 + 右侧滑出面板 ──
+            ToolDrawerOverlay(
+                open = toolsOpen,
+                onDismiss = { toolsOpen = false }
+            ) {
+                ToolDrawer(
+                    tool = tool,
+                    onTool = {
+                        tool = it
+                        if (it != DrawTool.SELECT) selection = null
+                        toolsOpen = false
+                    },
+                    color = color,
+                    recentColors = recentColors,
+                    onColor = { pickColor(it) },
+                    onCustomColor = { showPicker = true },
+                    widthFrac = widthFrac,
+                    onWidth = { widthFrac = it },
+                    filled = if (tool.shape != null) filled else null,
+                    onToggleFilled = { filled = !filled },
+                    onAddImage = {
+                        toolsOpen = false
+                        showAdd = true
+                    },
+                    onBackground = {
+                        toolsOpen = false
+                        showBackground = true
+                    },
+                    onClose = { toolsOpen = false }
+                )
             }
         }
     }
@@ -1007,6 +979,246 @@ private fun ToolChip(
     }
 }
 
+/**
+ * 抽屉的遮罩 + 滑出动画。
+ *
+ * 单独抽成函数不只是为了复用：直接写在 Column 里时，Kotlin 会把 `AnimatedVisibility`
+ * 解析成 `ColumnScope.AnimatedVisibility` 扩展（同包三个重载），在 Box 里调用就报
+ * "cannot be called with an implicit receiver"。离开 Column 作用域后只剩顶层重载，歧义消失。
+ */
+@Composable
+private fun BoxScope.ToolDrawerOverlay(
+    open: Boolean,
+    onDismiss: () -> Unit,
+    panel: @Composable () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = open,
+        enter = fadeIn(),
+        exit = fadeOut()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.32f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+        )
+    }
+    AnimatedVisibility(
+        visible = open,
+        enter = slideInHorizontally(initialOffsetX = { it }),
+        exit = slideOutHorizontally(targetOffsetX = { it }),
+        modifier = Modifier.align(Alignment.CenterEnd)
+    ) {
+        panel()
+    }
+}
+
+/**
+ * 工具抽屉：画笔、颜色、粗细、插图入口全部收在这里。
+ *
+ * 常驻工具条会随着功能增加不断吃掉画布高度；抽屉不会 —— 以后加功能只是让它变长（可滚动），
+ * 画布尺寸永远不变。
+ */
+@Composable
+private fun ToolDrawer(
+    tool: DrawTool,
+    onTool: (DrawTool) -> Unit,
+    color: Color,
+    recentColors: List<Color>,
+    onColor: (Color) -> Unit,
+    onCustomColor: () -> Unit,
+    widthFrac: Float,
+    onWidth: (Float) -> Unit,
+    filled: Boolean?,
+    onToggleFilled: () -> Unit,
+    onAddImage: () -> Unit,
+    onBackground: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxHeight()
+            .fillMaxWidth(0.86f)
+            .widthIn(max = 330.dp),
+        shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shadowElevation = 12.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "工具",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "收起",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            DrawerLabel("画笔与工具")
+            DrawTool.values().toList().chunked(2).forEach { row ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    row.forEach { t ->
+                        ToolChip(t.label, tool == t, Modifier.weight(1f)) { onTool(t) }
+                    }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+            // 实心/描边只对图形有意义，其它工具下不占位置
+            if (filled != null) {
+                Row(modifier = Modifier.padding(top = 6.dp)) {
+                    ToolChip(if (filled) "实心" else "描边", filled) { onToggleFilled() }
+                }
+            }
+
+            DrawerLabel("颜色")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(color)
+                        .border(
+                            2.dp,
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f),
+                            CircleShape
+                        )
+                        .clickable { onCustomColor() }
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "取色器",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onCustomColor() }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+            }
+            DRAW_PALETTE.chunked(6).forEach { row ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    row.forEach { c ->
+                        val on = c == color
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(c)
+                                .border(
+                                    width = if (on) 2.5.dp else 1.dp,
+                                    color = if (on) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = CircleShape
+                                )
+                                .clickable { onColor(c) }
+                        )
+                    }
+                }
+            }
+            if (recentColors.isNotEmpty()) {
+                Text(
+                    "最近",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    recentColors.take(8).forEach { c ->
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(c)
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                                .clickable { onColor(c) }
+                        )
+                    }
+                }
+            }
+
+            DrawerLabel("粗细")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                WIDTH_PRESETS.forEach { w ->
+                    val on = abs(widthFrac - w) < 0.0005f
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                else Color.Transparent
+                            )
+                            .clickable { onWidth(w) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size((7 + w * 800).dp.coerceAtMost(22.dp))
+                                .clip(CircleShape)
+                                .background(
+                                    if (on) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                        )
+                    }
+                }
+            }
+
+            DrawerLabel("插入")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onAddImage, modifier = Modifier.weight(1f)) {
+                    Text("图片")
+                }
+                OutlinedButton(onClick = onBackground, modifier = Modifier.weight(1f)) {
+                    Text("背景")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 16.dp, bottom = 2.dp)
+    )
+}
+
 @Composable
 private fun BarAction(
     label: String,
@@ -1029,15 +1241,6 @@ private fun BarAction(
     ) {
         Text(label, style = MaterialTheme.typography.labelLarge, color = c)
     }
-}
-
-@Composable
-private fun Divider() {
-    Box(
-        modifier = Modifier
-            .size(width = 1.dp, height = 20.dp)
-            .background(MaterialTheme.colorScheme.outlineVariant)
-    )
 }
 
 @Composable
