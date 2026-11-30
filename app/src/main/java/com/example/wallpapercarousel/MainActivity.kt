@@ -238,6 +238,9 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     var drafts by remember { mutableStateOf<List<DraftMeta>>(emptyList()) }
     var renamingDraft by remember { mutableStateOf<DraftMeta?>(null) }
     var deletingDraft by remember { mutableStateOf<DraftMeta?>(null) }
+    // 上次落盘时的内容快照：只有画板内容真的变了才写盘，
+    // 避免"打开看一眼就退出"也去重写 doc/缩略图、把更新时间刷成刚刚
+    var savedDoc by remember { mutableStateOf<com.example.wallpapercarousel.draw.DrawDoc?>(null) }
 
     // 当前展示中的协议/隐私页（null 表示没打开）
     var legalDoc by remember { mutableStateOf<LegalDoc?>(null) }
@@ -512,6 +515,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         scope.launch {
             val meta = withContext(Dispatchers.IO) { DraftStore.create(ctx) }
             drawDoc.value = com.example.wallpapercarousel.draw.DrawDoc()
+            savedDoc = drawDoc.value
             draftName = meta.name
             draftOpenId = meta.id
             drafts = withContext(Dispatchers.IO) { DraftStore.list(ctx) }
@@ -522,17 +526,23 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         scope.launch {
             val d = withContext(Dispatchers.IO) { DraftStore.load(ctx, meta.id) }
             drawDoc.value = d
+            savedDoc = d
             draftName = meta.name
             draftOpenId = meta.id
         }
     }
 
-    /** 退出画板：先存盘再回列表，画到一半的内容不会丢 */
+    /**
+     * 退出画板：**只有内容变了才存盘**。
+     * 打开看一眼就退出时不写盘，也不会把「上次编辑」刷成刚刚。
+     */
     fun closeDraft() {
         val id = draftOpenId ?: return
         val doc = drawDoc.value
         val n = draftName
         draftOpenId = null
+        if (doc == savedDoc) return
+        savedDoc = doc
         scope.launch {
             withContext(Dispatchers.IO) { DraftStore.save(ctx, id, n, doc) }
             drafts = withContext(Dispatchers.IO) { DraftStore.list(ctx) }
@@ -557,7 +567,9 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             val obs = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_STOP) {
                     val doc = drawDoc.value
+                    if (doc == savedDoc) return@LifecycleEventObserver
                     val n = draftName
+                    savedDoc = doc
                     scope.launch {
                         withContext(Dispatchers.IO) { DraftStore.save(ctx, id, n, doc) }
                     }
