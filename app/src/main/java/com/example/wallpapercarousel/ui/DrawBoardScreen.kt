@@ -240,6 +240,8 @@ fun DrawBoardScreen(
     var showAdd by remember { mutableStateOf(false) }
     // 工具抽屉：所有画笔/颜色/粗细/插图入口都收在这里，画布不再被常驻工具条挤压
     var toolsOpen by remember { mutableStateOf(false) }
+    // 吸管：下一次点画板是"取色"而不是"画画"
+    var picking by remember { mutableStateOf(false) }
     var showLibrary by remember { mutableStateOf(false) }
     var textDraft by remember { mutableStateOf<TextDraft?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -258,6 +260,7 @@ fun DrawBoardScreen(
     val widthNow = rememberUpdatedState(widthFrac)
     val filledNow = rememberUpdatedState(filled)
     val selNow = rememberUpdatedState(selection)
+    val pickingNow = rememberUpdatedState(picking)
 
     fun recordUndo(before: DrawDoc) {
         undoStack.add(before)
@@ -321,6 +324,28 @@ fun DrawBoardScreen(
     // 抽屉开着时返回键先收抽屉，不要直接退出画板（后注册的 handler 优先）
     BackHandler(enabled = toolsOpen) { toolsOpen = false }
 
+    /**
+     * 吸管取色：把当前画面按小尺寸渲染一次，取落点那一像素的颜色。
+     *
+     * 只渲 270px 宽而不是整屏：颜色足够准，耗时也短（几毫秒），不会卡住手势。
+     * 取到的颜色只改"当前色"，不会顺手改掉已选中的对象 —— 吸管是取色，不是改色。
+     */
+    suspend fun sampleColorAt(p: Offset, bW: Float, bH: Float) {
+        val sw = 270
+        val sh = (sw / boardAspect).toInt().coerceAtLeast(1)
+        val bmp = withContext(Dispatchers.Default) {
+            runCatching { DrawRenderer.render(docState.value, sw, sh) }.getOrNull()
+        } ?: return
+        val x = ((p.x / bW) * sw).toInt().coerceIn(0, sw - 1)
+        val y = ((p.y / bH) * sh).toInt().coerceIn(0, sh - 1)
+        val c = Color(bmp.getPixel(x, y))
+        bmp.recycle()
+        color = c
+        recentColors.remove(c)
+        recentColors.add(0, c)
+        while (recentColors.size > 6) recentColors.removeAt(recentColors.lastIndex)
+    }
+
     // ── 添加图片 ──
     fun addImage(bmp: Bitmap) {
         val n = docState.value.images.size
@@ -383,7 +408,7 @@ fun DrawBoardScreen(
         }
     }
 
-    val hint = when (tool) {
+    val hint = if (picking) "点画板任意位置吸取颜色" else when (tool) {
         DrawTool.TEXT -> "点画板任意位置输入文字"
         DrawTool.SELECT ->
             if (selection == null) "点一下文字 / 图形 / 图片即可选中"
@@ -464,6 +489,16 @@ fun DrawBoardScreen(
                         awaitEachGesture {
                           try {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            // 吸管优先：点一下就取色，不进入任何绘制分支
+                            if (pickingNow.value) {
+                                down.consume()
+                                // awaitEachGesture 是 @RestrictsSuspension 作用域，不能直接 await，
+                                // 所以把取色丢到页面作用域里做，手势立刻结束
+                                val at = down.position
+                                scope.launch { sampleColorAt(at, bW, bH) }
+                                picking = false
+                                return@awaitEachGesture
+                            }
                             when (toolNow.value) {
                                 DrawTool.PEN, DrawTool.MARKER,
                                 DrawTool.HIGHLIGHTER, DrawTool.ERASER -> {
@@ -808,6 +843,11 @@ fun DrawBoardScreen(
                     onWidth = { widthFrac = it },
                     filled = if (tool.shape != null) filled else null,
                     onToggleFilled = { filled = !filled },
+                    picking = picking,
+                    onEyedropper = {
+                        picking = true
+                        toolsOpen = false
+                    },
                     onAddImage = {
                         toolsOpen = false
                         showAdd = true
@@ -1102,6 +1142,8 @@ private fun ToolDrawer(
     onWidth: (Float) -> Unit,
     filled: Boolean?,
     onToggleFilled: () -> Unit,
+    picking: Boolean,
+    onEyedropper: () -> Unit,
     onAddImage: () -> Unit,
     onBackground: () -> Unit,
     onClose: () -> Unit,
@@ -1182,6 +1224,9 @@ private fun ToolDrawer(
                         .clickable { onCustomColor() }
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 )
+                Spacer(Modifier.weight(1f))
+                // 吸管：从画布上直接取色（拼图时对齐照片里的颜色特别有用）
+                ToolChip("吸管", picking) { onEyedropper() }
             }
             DRAW_PALETTE.chunked(6).forEach { row ->
                 Row(

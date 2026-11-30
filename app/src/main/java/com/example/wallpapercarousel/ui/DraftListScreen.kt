@@ -63,6 +63,7 @@ fun DraftListScreen(
     onCreate: () -> Unit,
     onOpen: (DraftMeta) -> Unit,
     onRename: (DraftMeta) -> Unit,
+    onDuplicate: (DraftMeta) -> Unit,
     onDelete: (DraftMeta) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -103,6 +104,7 @@ fun DraftListScreen(
                         meta = meta,
                         onOpen = { onOpen(meta) },
                         onRename = { onRename(meta) },
+                        onDuplicate = { onDuplicate(meta) },
                         onDelete = { onDelete(meta) }
                     )
                 }
@@ -142,6 +144,7 @@ private fun DraftRow(
     meta: DraftMeta,
     onOpen: () -> Unit,
     onRename: () -> Unit,
+    onDuplicate: () -> Unit,
     onDelete: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -193,6 +196,13 @@ private fun DraftRow(
                         onClick = {
                             menu = false
                             onRename()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("复制一份") },
+                        onClick = {
+                            menu = false
+                            onDuplicate()
                         }
                     )
                     DropdownMenuItem(

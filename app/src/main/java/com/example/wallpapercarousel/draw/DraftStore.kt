@@ -96,6 +96,27 @@ object DraftStore {
         writeMeta(d, name, doc.strokes.size + doc.shapes.size + doc.images.size + doc.texts.size)
     }
 
+    /** 复制一份副本（图片、doc、缩略图整目录复制），方便在旧稿上改新东西 */
+    fun duplicate(ctx: Context, id: String): DraftMeta? {
+        val src = dir(ctx, id)
+        if (!src.exists()) return null
+        val dst = dir(ctx, "d${System.currentTimeMillis()}").apply { mkdirs() }
+        val copied = runCatching {
+            src.listFiles()?.forEach { f -> f.copyTo(File(dst, f.name), overwrite = true) }
+            val old = readMeta(dst)
+            val srcName = old?.name ?: "副本"
+            // 自动命名的「副本 1」再拼「副本」会变成「副本 1 副本」，这种情况直接取下一个序号
+            val copyName = if (srcName.startsWith("副本 ")) nextName(ctx)
+            else nextNameFor(ctx, "$srcName 副本")
+            writeMeta(dst, copyName, old?.elements ?: 0)
+        }
+        if (copied.isFailure) {
+            dst.deleteRecursively()
+            return null
+        }
+        return readMeta(dst)
+    }
+
     fun rename(ctx: Context, id: String, name: String) {
         val d = dir(ctx, id)
         if (!d.exists()) return
@@ -126,6 +147,14 @@ object DraftStore {
             .put("updatedAt", System.currentTimeMillis())
             .put("elements", elements)
         File(d, META).writeText(o.toString())
+    }
+
+    private fun nextNameFor(ctx: Context, base: String): String {
+        val used = list(ctx).map { it.name }.toSet()
+        if (base !in used) return base
+        var i = 2
+        while ("$base $i" in used) i++
+        return "$base $i"
     }
 
     private fun nextName(ctx: Context): String {

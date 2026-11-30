@@ -3,6 +3,7 @@ package com.example.wallpapercarousel
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
@@ -44,10 +45,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -474,6 +478,26 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         scope.launch {
             val ok = withContext(Dispatchers.IO) { GalleryExport.save(ctx, bitmap) }
             bitmap.recycle()
+            Toast.makeText(
+                ctx,
+                if (ok) "已导出到相册「Pictures/壁纸轮播」" else "导出失败，请重试",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    /** 把壁纸导出到相册：优先用已经渲染好的成品图（含裁剪），保证和桌面看到的一致 */
+    fun exportWallpaper(name: String) {
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val src = WallpaperStore.file(ctx, name)
+                val rendered = WallpaperCache.ensure(ctx, src, Prefs.getCrop(ctx, name)) ?: src
+                val bmp = BitmapFactory.decodeFile(rendered.absolutePath)
+                    ?: return@withContext false
+                val r = GalleryExport.save(ctx, bmp)
+                bmp.recycle()
+                r
+            }
             Toast.makeText(
                 ctx,
                 if (ok) "已导出到相册「Pictures/壁纸轮播」" else "导出失败，请重试",
@@ -1022,6 +1046,19 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                     onCreate = { createDraft() },
                     onOpen = { openDraft(it) },
                     onRename = { renamingDraft = it },
+                    onDuplicate = { meta ->
+                        scope.launch {
+                            val copy = withContext(Dispatchers.IO) {
+                                DraftStore.duplicate(ctx, meta.id)
+                            }
+                            drafts = withContext(Dispatchers.IO) { DraftStore.list(ctx) }
+                            Toast.makeText(
+                                ctx,
+                                if (copy != null) "已复制为「${copy.name}」" else "复制失败，请重试",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
                     onDelete = { deletingDraft = it },
                     modifier = Modifier
                         .fillMaxSize()
@@ -1128,6 +1165,11 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                 cropTarget = null
                 if (crop == null) Prefs.clearCrop(ctx, name) else Prefs.setCrop(ctx, name, crop)
                 useWallpaper(name)
+            },
+            onExport = { exportWallpaper(name) },
+            onDelete = {
+                cropTarget = null
+                pendingDelete = name
             }
         )
     }
@@ -1387,7 +1429,9 @@ fun CropDialog(
     aspect: Float,
     initial: RectF?,
     onDismiss: () -> Unit,
-    onConfirm: (RectF?) -> Unit
+    onConfirm: (RectF?) -> Unit,
+    onExport: () -> Unit = {},
+    onDelete: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val path = remember(name) { WallpaperStore.file(ctx, name).absolutePath }
@@ -1470,7 +1514,48 @@ fun CropDialog(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("调整裁剪", style = MaterialTheme.typography.titleMedium)
+                // 标题行右侧的「更多」：导出到相册 / 删除这张
+                var menu by remember { mutableStateOf(false) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "调整裁剪",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box {
+                        IconButton(
+                            onClick = { menu = true },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.MoreVert,
+                                contentDescription = "更多",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menu,
+                            onDismissRequest = { menu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("导出到相册") },
+                                onClick = {
+                                    menu = false
+                                    onExport()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text("删除这张", color = MaterialTheme.colorScheme.error)
+                                },
+                                onClick = {
+                                    menu = false
+                                    onDelete()
+                                }
+                            )
+                        }
+                    }
+                }
 
                 val screenH = LocalConfiguration.current.screenHeightDp.dp
                 BoxWithConstraints(
