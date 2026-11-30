@@ -44,6 +44,11 @@ object WallpaperStore {
         file(ctx, name).delete()
     }
 
+    /** 壁纸库占用的磁盘空间（字节），用于"我的"页展示本地占用 */
+    fun totalBytes(ctx: Context): Long = runCatching {
+        dir(ctx).listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
+    }.getOrDefault(0L)
+
     /**
      * 把一张位图（画板作品）存进壁纸库，返回文件名。
      * 统一用 JPEG q95，和手动导入的图片一样走后续的成品图缓存流程。

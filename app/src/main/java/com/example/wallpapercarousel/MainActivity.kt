@@ -44,6 +44,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -95,6 +96,9 @@ import com.example.wallpapercarousel.ui.DrawBoardScreen
 import com.example.wallpapercarousel.ui.GroupCard
 import com.example.wallpapercarousel.ui.GroupEditDialog
 import com.example.wallpapercarousel.ui.GroupSortPage
+import com.example.wallpapercarousel.ui.LegalDoc
+import com.example.wallpapercarousel.ui.LegalDocPage
+import com.example.wallpapercarousel.ui.ProfileScreen
 import com.example.wallpapercarousel.util.BitmapUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -215,10 +219,19 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     var movingWallpaper by remember { mutableStateOf<String?>(null) }
     var tipsExpanded by remember { mutableStateOf(false) }
 
-    // 0 = 壁纸，1 = 创作（画板）
+    // 0 = 壁纸，1 = 创作（画板），2 = 我的
     var tab by remember { mutableStateOf(0) }
     // 画板草稿放在这一层：切 tab 不会丢，只有退出 App 才清
     val drawDoc = remember { mutableStateOf(com.example.wallpapercarousel.draw.DrawDoc()) }
+
+    // 当前展示中的协议/隐私页（null 表示没打开）
+    var legalDoc by remember { mutableStateOf<LegalDoc?>(null) }
+    // 版本号只读一次：包信息不会在运行期变化
+    val versionName = remember {
+        runCatching {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+        }.getOrNull().orEmpty()
+    }
 
     // 系统权限状态：必须是 State，否则从系统设置页返回后不会触发重组，界面一直停在旧状态
     var canExact by remember { mutableStateOf(RotationScheduler.canScheduleExact(ctx)) }
@@ -652,7 +665,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     Scaffold(
         bottomBar = {
             // 创作页是全屏画板，不需要底栏（画板自己带顶部操作条 + 底部工具条）
-            if (tab == 0) {
+            if (tab != 1) {
                 // 自定义紧凑底栏：高度压到 52dp + 系统手势区，比 NavigationBar 的 80dp 矮不少
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -676,6 +689,11 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                             icon = Icons.Filled.Create,
                             label = "创作"
                         ) { tab = 1 }
+                        BottomTab(
+                            selected = tab == 2,
+                            icon = Icons.Filled.Person,
+                            label = "我的"
+                        ) { tab = 2 }
                     }
                 }
             }
@@ -915,26 +933,10 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                 }
             }
 
-            // 版本号放在页面最底部（原来在标题栏，标题栏为了省空间去掉了）
-            val versionName = remember {
-                runCatching {
-                    ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
-                }.getOrNull().orEmpty()
-            }
-            if (versionName.isNotEmpty()) {
-                Text(
-                    "v$versionName",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
             // 右下角不再有 FAB，底部只留一点呼吸空间
             Spacer(Modifier.height(24.dp))
         }
-        } else {
+        } else if (tab == 1) {
             DrawBoardScreen(
                 docState = drawDoc,
                 modifier = Modifier
@@ -943,7 +945,23 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                 onExit = { tab = 0 },
                 onSave = { bmp -> saveArtwork(bmp) }
             )
+        } else {
+            ProfileScreen(
+                versionName = versionName,
+                wallpaperCount = wallpapers.size,
+                groupCount = groups.size,
+                activeGroupName = groups.firstOrNull { it.id == currentGroupId }?.name.orEmpty(),
+                onOpenDoc = { legalDoc = it },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+            )
         }
+    }
+
+    // ── 用户协议 / 隐私政策 / 开源许可 ──
+    legalDoc?.let { doc ->
+        LegalDocPage(doc = doc, onClose = { legalDoc = null })
     }
 
     // ── 裁剪预览页 ──
