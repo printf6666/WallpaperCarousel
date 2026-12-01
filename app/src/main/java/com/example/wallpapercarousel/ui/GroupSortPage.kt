@@ -1,7 +1,14 @@
 package com.example.wallpapercarousel.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
@@ -14,13 +21,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridItemInfo
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -44,40 +63,50 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
+import com.example.wallpapercarousel.data.Prefs
 import com.example.wallpapercarousel.data.WallpaperStore
 import com.example.wallpapercarousel.util.BitmapUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
-/** 排序页每行几张 */
+/** 整理页每行几张 */
 private const val COLUMNS = 3
 
 /**
- * 排序页（全屏空白页）：只做一件事 —— 展示该壁纸集的全部图片并允许长按拖拽排序。
+ * 整理页（全屏空白页）：一个壁纸集里所有壁纸的"操作台"。
  *
- * 与主页的区别：
- * - 主页缩略图只能自由横滑浏览，**不支持长按排序**；
- * - 这里每行三张铺开全部图片，长按后拖动，其余图片实时让位/补位；
- * - 每次松手即回调 [onCommit]，由调用方落库，避免"忘记保存"。
+ * 这里集中了三件事，主页只负责浏览和使用：
+ * - **长按拖动排序**：松手即回调 [onCommit] 落库，其余图片实时让位补位；
+ * - **点按移动到其它壁纸集**（单张的快捷操作）；
+ * - **右上角「选择」进入多选**：批量移动或批量删除。
+ *
+ * 删除只在这一页提供，主页缩略图上不再有删除入口，避免误触。
  */
 @Composable
 fun GroupSortPage(
-    groupName: String,
+    group: Prefs.Group,
     items: List<String>,
     currentName: String?,
+    allGroups: List<Prefs.Group>,
+    /** 每个壁纸集当前有多少张，用于"移动到"弹窗里的数量提示 */
+    groupCounts: Map<String, Int>,
     onDismiss: () -> Unit,
     onItemClick: (String) -> Unit,
     onCommit: (List<String>) -> Unit,
+    onDelete: (List<String>) -> Unit,
+    onMove: (List<String>, Prefs.Group) -> Unit,
 ) {
     // 只在切换壁纸集时重建：父层因落库刷新不会打断正在进行的拖拽
-    val order = remember(groupName) { mutableStateListOf<String>().apply { addAll(items) } }
+    val order = remember(group.id) { mutableStateListOf<String>().apply { addAll(items) } }
     val gridState = rememberLazyGridState()
 
     var draggingKey by remember { mutableStateOf<String?>(null) }
@@ -86,11 +115,23 @@ fun GroupSortPage(
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     val edgePx = with(LocalDensity.current) { 72.dp.toPx() }
 
+    // 多选
+    var selecting by remember { mutableStateOf(false) }
+    val selected = remember { mutableStateListOf<String>() }
+    var pendingDelete by remember { mutableStateOf(false) }
+    var showMove by remember { mutableStateOf(false) }
+
+    fun exitSelect() {
+        selecting = false
+        selected.clear()
+    }
+
     // 图片被移走/删除时同步（排序落库只是换顺序，集合不变，这里不会打断拖拽）
     LaunchedEffect(items) {
         val current = items.toSet()
         order.removeAll { it !in current }
         items.filter { it !in order }.forEach { order.add(it) }
+        selected.removeAll { it !in current }
     }
 
     // 拖到上下边缘时自动滚动（内容滚动会整体位移槽位，需同步补偿拖拽偏移）
@@ -116,24 +157,57 @@ fun GroupSortPage(
     ) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(modifier = Modifier.fillMaxSize()) {
+                // ── 顶栏：平时是标题 + 选择 + 完成；多选时变成操作条 ──
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 20.dp, end = 8.dp, top = 14.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    if (selecting) {
+                        IconButton(onClick = { exitSelect() }, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "退出多选",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                         Text(
-                            "排序 · $groupName",
-                            style = MaterialTheme.typography.titleMedium
+                            "已选 ${selected.size} 张",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
                         )
-                        Text(
-                            "长按拖动排序，松手自动保存并补位 · 点按可移动到其它壁纸集",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        TextButton(onClick = { showMove = true }, enabled = selected.isNotEmpty()) {
+                            Text("移动")
+                        }
+                        TextButton(
+                            onClick = { pendingDelete = true },
+                            enabled = selected.isNotEmpty()
+                        ) {
+                            Text(
+                                "删除",
+                                color = if (selected.isNotEmpty()) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                            )
+                        }
+                    } else {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "整理 · ${group.name}",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                if (order.isEmpty()) "这个壁纸集还没有图片"
+                                else "长按拖动排序 · 点按移动到其它壁纸集 · 右上角可选择删除",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(onClick = { selecting = true }) { Text("选择") }
+                        TextButton(onClick = onDismiss) { Text("完成") }
                     }
-                    TextButton(onClick = onDismiss) { Text("完成") }
                 }
                 HorizontalDivider()
 
@@ -157,7 +231,9 @@ fun GroupSortPage(
                         modifier = Modifier
                             .fillMaxSize()
                             .onSizeChanged { viewport = it }
-                            .pointerInput(Unit) {
+                            // 多选态下不接管长按拖动，否则一按就开始排序
+                            .pointerInput(selecting) {
+                                if (selecting) return@pointerInput
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = { pos ->
                                         dragPoint = pos
@@ -216,6 +292,26 @@ fun GroupSortPage(
                         items(count = order.size, key = { order[it] }) { index ->
                             val name = order[index]
                             val dragging = name == draggingKey
+                            val isSelected = name in selected
+
+                            // 多选时轻微抖动：每张周期不同，看起来是各自在晃。
+                            // 只在多选态才创建动画，平时整页没有任何动画在跑。
+                            val jiggleDur = remember(name) { 210 + abs(name.hashCode() % 110) }
+                            val jiggleAngle = if (selecting) {
+                                val t = rememberInfiniteTransition(label = "jiggle")
+                                t.animateFloat(
+                                    initialValue = -1.5f,
+                                    targetValue = 1.5f,
+                                    animationSpec = infiniteRepeatable(
+                                        animation = tween(jiggleDur, easing = LinearEasing),
+                                        repeatMode = RepeatMode.Reverse
+                                    ),
+                                    label = "jiggleAngle"
+                                )
+                            } else {
+                                null
+                            }
+
                             Box(
                                 modifier = Modifier
                                     .then(
@@ -230,19 +326,133 @@ fun GroupSortPage(
                                             scaleX = 1.08f
                                             scaleY = 1.08f
                                         }
+                                        rotationZ = jiggleAngle?.value ?: 0f
                                     }
                                     .padding(2.dp)
                                     .aspectRatio(1f)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .clickable(enabled = draggingKey == null) { onItemClick(name) }
+                                    .then(
+                                        if (isSelected) {
+                                            Modifier.border(
+                                                2.dp,
+                                                MaterialTheme.colorScheme.primary,
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .clickable(enabled = draggingKey == null) {
+                                        if (selecting) {
+                                            if (isSelected) selected.remove(name)
+                                            else selected.add(name)
+                                        } else {
+                                            onItemClick(name)
+                                        }
+                                    }
                             ) {
                                 SortThumb(name = name, isCurrent = name == currentName)
+                                if (selecting) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(4.dp)
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isSelected) MaterialTheme.colorScheme.primary
+                                                else Color(0x66000000)
+                                            )
+                                            .border(1.5.dp, Color.White, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isSelected) {
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                contentDescription = "已选中",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    // ── 批量删除确认 ──
+    if (pendingDelete) {
+        AlertDialog(
+            onDismissRequest = { pendingDelete = false },
+            title = { Text("删除 ${selected.size} 张壁纸") },
+            text = { Text("这些壁纸会从壁纸库里彻底删除，无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val doomed = selected.toList()
+                    pendingDelete = false
+                    exitSelect()
+                    onDelete(doomed)
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = false }) { Text("取消") }
+            }
+        )
+    }
+
+    // ── 批量移动到其它壁纸集 ──
+    if (showMove) {
+        val targets = allGroups.filter { it.id != group.id }
+        AlertDialog(
+            onDismissRequest = { showMove = false },
+            title = { Text("移动到壁纸集") },
+            text = {
+                if (targets.isEmpty()) {
+                    Text("没有其它壁纸集，先新建一个吧。")
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        targets.forEach { g ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        val moved = selected.toList()
+                                        showMove = false
+                                        exitSelect()
+                                        onMove(moved, g)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    g.name,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    "${groupCounts[g.id] ?: 0} 张",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMove = false }) { Text("取消") }
+            }
+        )
     }
 }
 

@@ -68,11 +68,6 @@ fun GroupCard(
     onSettings: () -> Unit,
     onUse: (String) -> Unit,
     onPreview: (String) -> Unit,
-    onDelete: (String) -> Unit,
-    selectionMode: Boolean = false,
-    selectedNames: List<String> = emptyList(),
-    onToggleSelect: (String) -> Unit = {},
-    onLongPressItem: (String) -> Unit = {},
 ) {
     val listState = rememberLazyListState()
 
@@ -141,7 +136,7 @@ fun GroupCard(
                     onClick = onSort,
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) { Text("排序") }
+                ) { Text("整理") }
             }
 
             if (items.isEmpty()) {
@@ -178,12 +173,7 @@ fun GroupCard(
                                 modifier = Modifier.width(itemWidth),
                                 isCurrent = name == currentName,
                                 onUse = { onUse(name) },
-                                onPreview = { onPreview(name) },
-                                onDelete = { onDelete(name) },
-                                selectionMode = selectionMode,
-                                selected = name in selectedNames,
-                                onToggleSelect = { onToggleSelect(name) },
-                                onLongPress = { onLongPressItem(name) }
+                                onPreview = { onPreview(name) }
                             )
                         }
                     }
