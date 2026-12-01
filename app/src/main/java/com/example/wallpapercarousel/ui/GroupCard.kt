@@ -69,6 +69,10 @@ fun GroupCard(
     onUse: (String) -> Unit,
     onPreview: (String) -> Unit,
     onDelete: (String) -> Unit,
+    selectionMode: Boolean = false,
+    selectedNames: List<String> = emptyList(),
+    onToggleSelect: (String) -> Unit = {},
+    onLongPressItem: (String) -> Unit = {},
 ) {
     val listState = rememberLazyListState()
 
@@ -175,7 +179,11 @@ fun GroupCard(
                                 isCurrent = name == currentName,
                                 onUse = { onUse(name) },
                                 onPreview = { onPreview(name) },
-                                onDelete = { onDelete(name) }
+                                onDelete = { onDelete(name) },
+                                selectionMode = selectionMode,
+                                selected = name in selectedNames,
+                                onToggleSelect = { onToggleSelect(name) },
+                                onLongPress = { onLongPressItem(name) }
                             )
                         }
                     }

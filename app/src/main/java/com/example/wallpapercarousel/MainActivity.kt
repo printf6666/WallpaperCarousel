@@ -9,15 +9,26 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -33,6 +44,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,6 +54,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
@@ -104,6 +117,7 @@ import com.example.wallpapercarousel.ui.LegalDocPage
 import com.example.wallpapercarousel.ui.ProfileScreen
 import com.example.wallpapercarousel.util.BitmapUtil
 import com.example.wallpapercarousel.util.GalleryExport
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -230,6 +244,14 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     var movingWallpaper by remember { mutableStateOf<String?>(null) }
     var tipsExpanded by remember { mutableStateOf(false) }
 
+    // ── 壁纸多选 ──
+    var selectionMode by remember { mutableStateOf(false) }
+    val selectedNames = remember { mutableStateListOf<String>() }
+    var showMoveSheet by remember { mutableStateOf(false) }
+    var pendingBatchDelete by remember { mutableStateOf(false) }
+    // 长按缩略图时记一下时间：壁纸集的长按拖动要避开它，否则会一边多选一边把整组拖走
+    var lastThumbPressAt by remember { mutableStateOf(0L) }
+
     // 0 = 壁纸，1 = 我的
     var tab by remember { mutableStateOf(0) }
 
@@ -337,6 +359,56 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         currentName = Prefs.getLastName(ctx)
         refreshPermissions()
     }
+
+    // ── 多选操作 ──
+
+    fun enterSelection(name: String) {
+        lastThumbPressAt = SystemClock.uptimeMillis()
+        selectionMode = true
+        if (name !in selectedNames) selectedNames.add(name)
+    }
+
+    fun toggleSelect(name: String) {
+        if (name in selectedNames) selectedNames.remove(name) else selectedNames.add(name)
+        // 全部取消就等于退出多选，不用再点一次返回
+        if (selectedNames.isEmpty()) selectionMode = false
+    }
+
+    fun exitSelection() {
+        selectionMode = false
+        selectedNames.clear()
+    }
+
+    fun deleteSelected() {
+        val doomed = selectedNames.toList()
+        if (doomed.isEmpty()) return
+        doomed.forEach { name ->
+            WallpaperStore.remove(ctx, name)
+            Prefs.clearCrop(ctx, name)
+            Prefs.clearWallpaperGroup(ctx, name)
+            WallpaperCache.remove(ctx, name)
+            if (Prefs.getLastName(ctx) == name) Prefs.clearLastName(ctx)
+            wallpapers.remove(name)
+        }
+        Prefs.setWallpaperNames(ctx, wallpapers.toList())
+        pendingBatchDelete = false
+        exitSelection()
+        refresh()
+        if (settings.enabled) RotationScheduler.scheduleNext(ctx)
+        Toast.makeText(ctx, "已删除 ${doomed.size} 张壁纸", Toast.LENGTH_SHORT).show()
+    }
+
+    fun moveSelectedTo(g: Prefs.Group) {
+        val moved = selectedNames.toList()
+        if (moved.isEmpty()) return
+        moved.forEach { Prefs.setWallpaperGroup(ctx, it, g.id) }
+        showMoveSheet = false
+        exitSelection()
+        refresh()
+        Toast.makeText(ctx, "已移动 ${moved.size} 张到「${g.name}」", Toast.LENGTH_SHORT).show()
+    }
+
+    BackHandler(enabled = selectionMode) { exitSelection() }
 
     /** 保存分组结构并重排闹钟（规则/顺序变了都可能影响下一次触发） */
     fun persistGroups(list: List<Prefs.Group>) {
@@ -661,6 +733,14 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
 
     Scaffold(
         bottomBar = {
+            if (selectionMode) {
+                SelectionBar(
+                    count = selectedNames.size,
+                    onCancel = { exitSelection() },
+                    onMove = { showMoveSheet = true },
+                    onDelete = { pendingBatchDelete = true }
+                )
+            } else {
             // 自定义紧凑底栏：高度压到 52dp + 系统手势区，比 NavigationBar 的 80dp 矮不少
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -685,6 +765,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                         label = "我的"
                     ) { tab = 1 }
                 }
+            }
             }
         },
     ) { padding ->
@@ -828,10 +909,11 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             // 一行放得下：用 labelSmall（11sp）比正文小一号，避免被系统字体缩放挤成两行
             // 只有一个壁纸集时没有"排序"可言，提示里就不带长按排序那一段
             Text(
-                if (displayGroups.size > 1) {
-                    "长按壁纸集可排序 · 壁纸集可左右滑动 · 点击壁纸可编辑"
-                } else {
-                    "壁纸集可左右滑动 · 点击壁纸可编辑"
+                when {
+                    selectionMode -> "多选：点缩略图选择 · 底部可删除或移动"
+                    displayGroups.size > 1 ->
+                        "长按壁纸集可排序 · 壁纸集可左右滑动 · 点击壁纸可编辑"
+                    else -> "壁纸集可左右滑动 · 点击壁纸可编辑"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -843,9 +925,15 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .onGloballyPositioned { groupsColumnTop = it.positionInRoot().y }
-                    .pointerInput(Unit) {
+                    // 多选态下不接管长按拖动，否则选图时会误把整组拖走
+                    .pointerInput(selectionMode) {
+                        if (selectionMode) return@pointerInput
                         detectDragGesturesAfterLongPress(
                             onDragStart = { pos ->
+                                // 长按落在缩略图上时，子组件已经进入多选，这里不再抢
+                                if (SystemClock.uptimeMillis() - lastThumbPressAt < 600) {
+                                    return@detectDragGesturesAfterLongPress
+                                }
                                 val hit = displayGroups.firstOrNull { g ->
                                     groupBounds[g.id]?.contains(pos) == true
                                 }
@@ -919,7 +1007,11 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                                 onSettings = { editingGroup = g },
                                 onUse = { useWallpaper(it) },
                                 onPreview = { cropTarget = it },
-                                onDelete = { pendingDelete = it }
+                                onDelete = { pendingDelete = it },
+                                selectionMode = selectionMode,
+                                selectedNames = selectedNames,
+                                onToggleSelect = { toggleSelect(it) },
+                                onLongPressItem = { enterSelection(it) }
                             )
                         }
                     }
@@ -946,6 +1038,65 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     // ── 用户协议 / 隐私政策 / 开源许可 ──
     legalDoc?.let { doc ->
         LegalDocPage(doc = doc, onClose = { legalDoc = null })
+    }
+
+    // ── 批量删除 ──
+    if (pendingBatchDelete) {
+        AlertDialog(
+            onDismissRequest = { pendingBatchDelete = false },
+            title = { Text("删除 ${selectedNames.size} 张壁纸") },
+            text = { Text("这些壁纸会从壁纸库里彻底删除，无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = { deleteSelected() }) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingBatchDelete = false }) { Text("取消") }
+            }
+        )
+    }
+
+    // ── 移动到其它壁纸集 ──
+    if (showMoveSheet) {
+        AlertDialog(
+            onDismissRequest = { showMoveSheet = false },
+            title = { Text("移动到壁纸集") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    groups.forEach { g ->
+                        val count = wallpapers.count { Prefs.wallpaperGroup(ctx, it) == g.id }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { moveSelectedTo(g) }
+                                .padding(horizontal = 8.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                g.name,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "$count 张",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMoveSheet = false }) { Text("取消") }
+            }
+        )
     }
 
     // ── 裁剪预览页 ──
@@ -1125,6 +1276,51 @@ private fun BottomTab(
     }
 }
 
+/** 多选时替换底部导航的操作条 */
+@Composable
+private fun SelectionBar(
+    count: Int,
+    onCancel: () -> Unit,
+    onMove: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 3.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .height(52.dp)
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onCancel, modifier = Modifier.size(40.dp)) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "退出多选",
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Text(
+                "已选 $count 张",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onMove, enabled = count > 0) { Text("移动") }
+            TextButton(onClick = onDelete, enabled = count > 0) {
+                Text(
+                    "删除",
+                    color = if (count > 0) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WallpaperItem(
     name: String,
@@ -1132,17 +1328,48 @@ fun WallpaperItem(
     onUse: () -> Unit,
     onPreview: () -> Unit,
     isCurrent: Boolean,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
+    onLongPress: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     // "当前使用"态需要一个无水波交互源，用来吞掉点击又不产生误导性反馈
     val noRipple = remember { MutableInteractionSource() }
+
+    // 多选模式下缩略图轻微左右摆动：每张周期不同，看起来是各自在晃，不会整齐划一
+    val jiggle = rememberInfiniteTransition(label = "jiggle")
+    // 取模后再取绝对值：hashCode 可能是 Int.MIN_VALUE，直接 abs 会溢出成负数
+    val jiggleDur = remember(name) { 210 + abs(name.hashCode() % 110) }
+    val angle by jiggle.animateFloat(
+        initialValue = -1.5f,
+        targetValue = 1.5f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(jiggleDur, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "jiggleAngle"
+    )
+
     Box(
         modifier = modifier
             .aspectRatio(1f)
+            // 只在多选时读 angle，平时不读就不会每帧触发重绘
+            .graphicsLayer { rotationZ = if (selectionMode) angle else 0f }
             .clip(RoundedCornerShape(12.dp))
-            // 点开裁剪预览（长按排序只在排序页里做，这里不响应长按）
-            .clickable { onPreview() }
+            .then(
+                if (selected) {
+                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                } else {
+                    Modifier
+                }
+            )
+            // 多选态下点一下就是勾选/取消；平时点开裁剪预览，长按进入多选
+            .combinedClickable(
+                onClick = { if (selectionMode) onToggleSelect() else onPreview() },
+                onLongClick = { if (selectionMode) onToggleSelect() else onLongPress() }
+            )
     ) {
         val bitmap by produceState<Bitmap?>(initialValue = null, key1 = name) {
             value = withContext(Dispatchers.IO) {
@@ -1164,60 +1391,83 @@ fun WallpaperItem(
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             )
         }
-        IconButton(
-            onClick = onDelete,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(3.dp)
-                .size(24.dp)
-                .background(Color(0x66000000), CircleShape)
-        ) {
-            Icon(
-                Icons.Filled.Close,
-                contentDescription = "删除",
-                tint = Color.White,
-                modifier = Modifier.size(14.dp)
-            )
-        }
 
-        // 一键使用：半透明胶囊按钮，固定贴在缩略图下方居中。
-        // 已经是当前壁纸时显示"当前使用"，并禁用点击。
-        Text(
-            text = if (isCurrent) "当前使用" else "使用",
-            color = if (isCurrent) {
-                MaterialTheme.colorScheme.onPrimary
-            } else {
-                Color.White
-            },
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 6.dp)
-                .clip(RoundedCornerShape(50))
-                .background(
-                    if (isCurrent) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)
-                    } else {
-                        Color(0x59000000)
-                    }
+        // 多选时右上角的删除叉和"使用"胶囊都收起来，避免和勾选打架
+        if (!selectionMode) {
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(3.dp)
+                    .size(24.dp)
+                    .background(Color(0x66000000), CircleShape)
+            ) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "删除",
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp)
                 )
-                .then(
-                    if (isCurrent) {
-                        // 已是当前壁纸：吞掉点击，既不重复应用，也不穿透到缩略图打开裁剪页
-                        Modifier.clickable(interactionSource = noRipple, indication = null) { }
-                    } else {
-                        Modifier.clickable(onClick = onUse)
-                    }
-                )
-                .padding(horizontal = 10.dp, vertical = 3.dp)
-        )
+            }
+
+            // 一键使用：半透明胶囊按钮，固定贴在缩略图下方居中。
+            // 已经是当前壁纸时显示"当前使用"，并禁用点击。
+            Text(
+                text = if (isCurrent) "当前使用" else "使用",
+                color = if (isCurrent) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    Color.White
+                },
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 6.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        if (isCurrent) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)
+                        } else {
+                            Color(0x59000000)
+                        }
+                    )
+                    .then(
+                        if (isCurrent) {
+                            // 已是当前壁纸：吞掉点击，既不重复应用，也不穿透到缩略图打开裁剪页
+                            Modifier.clickable(interactionSource = noRipple, indication = null) { }
+                        } else {
+                            Modifier.clickable(onClick = onUse)
+                        }
+                    )
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+            )
+        } else {
+            // 左上角勾选标记
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(4.dp)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.primary else Color(0x66000000)
+                    )
+                    .border(1.5.dp, Color.White, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    Icon(
+                        Icons.Filled.Check,
+                        contentDescription = "已选中",
+                        tint = Color.White,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
-/**
- * 裁剪预览页：视图框比例 = 最终壁纸比例，框内所见即最终效果。
- * 双指捏合缩放、拖动平移，确认后把可见区域换算成归一化矩形持久化。
- */
 @Composable
 fun CropDialog(
     name: String,
