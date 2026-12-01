@@ -70,6 +70,7 @@ fun GroupCard(
     onPreview: (String) -> Unit,
     excludedNames: Set<String> = emptySet(),
     onToggleExclude: (String) -> Unit = {},
+    onEdit: (String) -> Unit = {},
 ) {
     val listState = rememberLazyListState()
 
@@ -177,7 +178,8 @@ fun GroupCard(
                                 onUse = { onUse(name) },
                                 onPreview = { onPreview(name) },
                                 excluded = name in excludedNames,
-                                onToggleExclude = { onToggleExclude(name) }
+                                onToggleExclude = { onToggleExclude(name) },
+                                onEdit = { onEdit(name) }
                             )
                         }
                     }

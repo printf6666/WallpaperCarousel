@@ -44,6 +44,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
@@ -929,7 +930,8 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                                 onUse = { useWallpaper(it) },
                                 onPreview = { cropTarget = it },
                                 excludedNames = excluded,
-                                onToggleExclude = { toggleExclude(it) }
+                                onToggleExclude = { toggleExclude(it) },
+                                onEdit = { cropTarget = it }
                             )
                         }
                     }
@@ -1112,6 +1114,26 @@ private fun EyeBadge(visible: Boolean, modifier: Modifier = Modifier, onClick: (
     }
 }
 
+/** 右上角小铅笔：进编辑页 */
+@Composable
+private fun EditBadge(modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .size(24.dp)
+            .clip(CircleShape)
+            .background(Color(0x66000000))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            Icons.Filled.Create,
+            contentDescription = "编辑",
+            tint = Color.White,
+            modifier = Modifier.size(13.dp)
+        )
+    }
+}
+
 @Composable
 fun WallpaperItem(
     name: String,
@@ -1122,6 +1144,8 @@ fun WallpaperItem(
     /** 被眼睛暂时排除，不参与自动轮换 */
     excluded: Boolean = false,
     onToggleExclude: () -> Unit = {},
+    /** 右上角铅笔：进入编辑页（裁剪 / 导出） */
+    onEdit: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     // "当前使用"态需要一个无水波交互源，用来吞掉点击又不产生误导性反馈
@@ -1164,6 +1188,14 @@ fun WallpaperItem(
                 .align(Alignment.TopStart)
                 .padding(3.dp),
             onClick = onToggleExclude
+        )
+
+        // 右上角铅笔：进入编辑页（调整裁剪 / 导出到相册）
+        EditBadge(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(3.dp),
+            onClick = onEdit
         )
 
         // 一键使用：半透明胶囊按钮，固定贴在缩略图下方居中。
