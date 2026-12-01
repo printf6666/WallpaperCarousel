@@ -67,7 +67,6 @@ fun GroupCard(
     onSort: () -> Unit,
     onSettings: () -> Unit,
     onUse: (String) -> Unit,
-    onPreview: (String) -> Unit,
     excludedNames: Set<String> = emptySet(),
     onToggleExclude: (String) -> Unit = {},
     onEdit: (String) -> Unit = {},
@@ -176,7 +175,6 @@ fun GroupCard(
                                 modifier = Modifier.width(itemWidth),
                                 isCurrent = name == currentName,
                                 onUse = { onUse(name) },
-                                onPreview = { onPreview(name) },
                                 excluded = name in excludedNames,
                                 onToggleExclude = { onToggleExclude(name) },
                                 onEdit = { onEdit(name) }

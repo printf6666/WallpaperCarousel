@@ -928,7 +928,6 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                                 onSort = { sortingGroupId = g.id },
                                 onSettings = { editingGroup = g },
                                 onUse = { useWallpaper(it) },
-                                onPreview = { cropTarget = it },
                                 excludedNames = excluded,
                                 onToggleExclude = { toggleExclude(it) },
                                 onEdit = { cropTarget = it }
@@ -1139,7 +1138,6 @@ fun WallpaperItem(
     name: String,
     modifier: Modifier = Modifier,
     onUse: () -> Unit,
-    onPreview: () -> Unit,
     isCurrent: Boolean,
     /** 被眼睛暂时排除，不参与自动轮换 */
     excluded: Boolean = false,
@@ -1154,8 +1152,7 @@ fun WallpaperItem(
         modifier = modifier
             .aspectRatio(1f)
             .clip(RoundedCornerShape(12.dp))
-            // 主页只负责浏览和使用：点击进预览页；删除、排序、多选全部在「整理」页里做
-            .clickable { onPreview() }
+            // 缩略图本身不响应点击：编辑只走右上角铅笔，避免滑动时误触进编辑页
     ) {
         val bitmap by produceState<Bitmap?>(initialValue = null, key1 = name) {
             value = withContext(Dispatchers.IO) {
