@@ -46,11 +46,17 @@ object WallpaperApplier {
 
         val all = Prefs.getWallpaperNames(context)
             .filter { WallpaperStore.file(context, it).exists() }
-        val pool = all.filter { Prefs.wallpaperGroup(context, it) == groupId }
+        val inGroup = all.filter { Prefs.wallpaperGroup(context, it) == groupId }
+        // 被"眼睛"暂时排除的不参与本轮；手动「使用」某张仍然可以直接应用
+        val pool = inGroup.filterNot { Prefs.isExcluded(context, it) }
         if (pool.isEmpty()) {
             val groupName = groups.firstOrNull { it.id == groupId }?.name ?: "当前壁纸集"
             Log.i(TAG, "group $groupId ($groupName) has no wallpaper, skip this round")
-            Prefs.setLastNote(context, "「$groupName」还没有壁纸，本轮已跳过")
+            Prefs.setLastNote(
+                context,
+                if (inGroup.isEmpty()) "「$groupName」还没有壁纸，本轮已跳过"
+                else "「$groupName」的壁纸都被排除了，本轮已跳过"
+            )
             // 关键：这一轮没换成，也必须把下一次闹钟排上。
             // 否则「组被删空 / 组里的图删光」之后轮换链会永久断掉，
             // 用户加回图片也不会有任何反应，只能手动点「立即换一张」才可能接上。

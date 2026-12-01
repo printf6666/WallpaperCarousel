@@ -43,8 +43,4 @@ object WallpaperStore {
         file(ctx, name).delete()
     }
 
-    /** 壁纸库占用的磁盘空间（字节），用于"我的"页展示本地占用 */
-    fun totalBytes(ctx: Context): Long = runCatching {
-        dir(ctx).listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
-    }.getOrDefault(0L)
 }

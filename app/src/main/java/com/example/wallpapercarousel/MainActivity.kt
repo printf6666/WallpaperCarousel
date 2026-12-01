@@ -80,12 +80,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke as StrokeStyle
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -100,9 +104,6 @@ import com.example.wallpapercarousel.logic.WallpaperCache
 import com.example.wallpapercarousel.ui.GroupCard
 import com.example.wallpapercarousel.ui.GroupEditDialog
 import com.example.wallpapercarousel.ui.GroupSortPage
-import com.example.wallpapercarousel.ui.LegalDoc
-import com.example.wallpapercarousel.ui.LegalDocPage
-import com.example.wallpapercarousel.ui.ProfileScreen
 import com.example.wallpapercarousel.util.BitmapUtil
 import com.example.wallpapercarousel.util.GalleryExport
 import kotlinx.coroutines.Dispatchers
@@ -230,11 +231,9 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     var movingWallpaper by remember { mutableStateOf<String?>(null) }
     var tipsExpanded by remember { mutableStateOf(false) }
 
-    // 0 = 壁纸，1 = 我的
-    var tab by remember { mutableStateOf(0) }
+    // 被眼睛暂时排除、不参与自动轮换的壁纸
+    var excluded by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    // 当前展示中的协议/隐私页（null 表示没打开）
-    var legalDoc by remember { mutableStateOf<LegalDoc?>(null) }
     // 版本号只读一次：包信息不会在运行期变化
     val versionName = remember {
         runCatching {
@@ -335,6 +334,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         lastApplied = Prefs.getLastApplied(ctx)
         lastNote = Prefs.getLastNote(ctx)
         currentName = Prefs.getLastName(ctx)
+        excluded = Prefs.excludedNames(ctx)
         refreshPermissions()
     }
 
@@ -442,6 +442,12 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         Prefs.setWallpaperNames(ctx, wallpapers.toList())
     }
 
+    /** 眼睛：临时把这张排除出轮换（或恢复）。只影响自动轮换，手动「使用」仍然可以 */
+    fun toggleExclude(name: String) {
+        Prefs.setExcluded(ctx, name, name !in excluded)
+        excluded = Prefs.excludedNames(ctx)
+    }
+
     /** 批量删除：文件、裁剪、归属、成品图缓存、上次应用记录一起清掉 */
     fun deleteWallpapers(names: List<String>) {
         if (names.isEmpty()) return
@@ -449,6 +455,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             WallpaperStore.remove(ctx, name)
             Prefs.clearCrop(ctx, name)
             Prefs.clearWallpaperGroup(ctx, name)
+            Prefs.clearExcluded(ctx, name)
             WallpaperCache.remove(ctx, name)
             if (Prefs.getLastName(ctx) == name) Prefs.clearLastName(ctx)
             wallpapers.remove(name)
@@ -559,9 +566,14 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             refresh()
             val gid = Prefs.currentGroupId(ctx)
             val groupEmpty = wallpapers.none { Prefs.wallpaperGroup(ctx, it) == gid }
+            // 组里有图但全被眼睛排除了，和"组是空的"要给出不同提示
+            val allExcluded = !groupEmpty && wallpapers.none {
+                Prefs.wallpaperGroup(ctx, it) == gid && it !in excluded
+            }
             val msg = when {
                 ok -> "已更换壁纸"
                 groupEmpty -> "当前壁纸集还没有壁纸"
+                allExcluded -> "当前壁纸集的壁纸都被排除了"
                 wallpapers.isEmpty() -> "没有可用壁纸"
                 else -> "更换失败，请稍后重试"
             }
@@ -685,35 +697,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     }
 
     Scaffold(
-        bottomBar = {
-            // 自定义紧凑底栏：高度压到 52dp + 系统手势区，比 NavigationBar 的 80dp 矮不少
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                tonalElevation = 2.dp
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .height(52.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    BottomTab(
-                        selected = tab == 0,
-                        icon = Icons.Filled.Home,
-                        label = "壁纸"
-                    ) { tab = 0 }
-                    BottomTab(
-                        selected = tab == 1,
-                        icon = Icons.Filled.Person,
-                        label = "我的"
-                    ) { tab = 1 }
-                }
-            }
-        },
     ) { padding ->
-        if (tab == 0) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -943,33 +927,27 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                                 onSort = { sortingGroupId = g.id },
                                 onSettings = { editingGroup = g },
                                 onUse = { useWallpaper(it) },
-                                onPreview = { cropTarget = it }
+                                onPreview = { cropTarget = it },
+                                excludedNames = excluded,
+                                onToggleExclude = { toggleExclude(it) }
                             )
                         }
                     }
                 }
             }
 
-            // 右下角不再有 FAB，底部只留一点呼吸空间
+            if (versionName.isNotEmpty()) {
+                Text(
+                    "v$versionName",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
             Spacer(Modifier.height(24.dp))
         }
-        } else {
-            ProfileScreen(
-                versionName = versionName,
-                wallpaperCount = wallpapers.size,
-                groupCount = groups.size,
-                activeGroupName = groups.firstOrNull { it.id == currentGroupId }?.name.orEmpty(),
-                onOpenDoc = { legalDoc = it },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-            )
-        }
-    }
-
-    // ── 用户协议 / 隐私政策 / 开源许可 ──
-    legalDoc?.let { doc ->
-        LegalDocPage(doc = doc, onClose = { legalDoc = null })
     }
 
     // ── 裁剪预览页 ──
@@ -1095,34 +1073,42 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     }
 }
 
-/** 紧凑底栏的一个 tab：图标 + 文字，选中时染主题色 */
 @Composable
-private fun BottomTab(
-    selected: Boolean,
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-) {
-    val tint = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
+private fun EyeBadge(visible: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val tint = if (visible) Color.White else Color(0xFFFFC107)
+    Box(
+        modifier = modifier
+            .size(24.dp)
+            .clip(CircleShape)
+            .background(Color(0x66000000))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(Modifier.size(6.dp))
-        Text(label, style = MaterialTheme.typography.labelLarge, color = tint)
+        Canvas(Modifier.size(14.dp)) {
+            val w = size.width
+            val h = size.height
+            val cx = w / 2f
+            val cy = h / 2f
+            val sw = 1.4.dp.toPx()
+            // 橄榄形的眼轮廓：上下两条二次贝塞尔
+            val eye = Path().apply {
+                moveTo(0.5f, cy)
+                quadraticBezierTo(cx, 0.5f, w - 0.5f, cy)
+                quadraticBezierTo(cx, h - 0.5f, 0.5f, cy)
+                close()
+            }
+            drawPath(eye, tint, style = StrokeStyle(sw))
+            drawCircle(tint, radius = h * 0.16f, center = Offset(cx, cy))
+            if (!visible) {
+                drawLine(
+                    tint,
+                    Offset(w * 0.12f, h * 0.88f),
+                    Offset(w * 0.88f, h * 0.12f),
+                    sw,
+                    StrokeCap.Round
+                )
+            }
+        }
     }
 }
 
@@ -1133,6 +1119,9 @@ fun WallpaperItem(
     onUse: () -> Unit,
     onPreview: () -> Unit,
     isCurrent: Boolean,
+    /** 被眼睛暂时排除，不参与自动轮换 */
+    excluded: Boolean = false,
+    onToggleExclude: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     // "当前使用"态需要一个无水波交互源，用来吞掉点击又不产生误导性反馈
@@ -1154,7 +1143,10 @@ fun WallpaperItem(
             Image(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = name,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    // 被排除的压暗，一眼能看出它不参与轮换
+                    .graphicsLayer { alpha = if (excluded) 0.42f else 1f },
                 contentScale = ContentScale.Crop
             )
         } else {
@@ -1164,6 +1156,15 @@ fun WallpaperItem(
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             )
         }
+
+        // 左上角眼睛：点一下临时排除/恢复，不影响手动「使用」
+        EyeBadge(
+            visible = !excluded,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(3.dp),
+            onClick = onToggleExclude
+        )
 
         // 一键使用：半透明胶囊按钮，固定贴在缩略图下方居中。
         // 已经是当前壁纸时显示"当前使用"，并禁用点击。

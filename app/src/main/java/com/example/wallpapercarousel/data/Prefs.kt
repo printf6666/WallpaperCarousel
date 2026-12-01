@@ -232,4 +232,26 @@ object Prefs {
         .apply()
 
     fun clearCrop(ctx: Context, name: String) = sp(ctx).edit().remove("crop_$name").apply()
+
+    // ── 暂时排除轮换 ──
+    // 用 "excl_<文件名>" 存布尔值，而不是维护一个 JSON 集合：
+    // 增删都是单键操作，不会因为并发写整份集合而互相覆盖。
+
+    fun isExcluded(ctx: Context, name: String): Boolean =
+        sp(ctx).getBoolean("excl_$name", false)
+
+    fun setExcluded(ctx: Context, name: String, excluded: Boolean) {
+        sp(ctx).edit().apply {
+            if (excluded) putBoolean("excl_$name", true) else remove("excl_$name")
+        }.apply()
+    }
+
+    fun clearExcluded(ctx: Context, name: String) =
+        sp(ctx).edit().remove("excl_$name").apply()
+
+    fun excludedNames(ctx: Context): Set<String> = sp(ctx).all
+        .filter { (k, v) -> k.startsWith("excl_") && v == true }
+        .keys
+        .map { it.removePrefix("excl_") }
+        .toSet()
 }
