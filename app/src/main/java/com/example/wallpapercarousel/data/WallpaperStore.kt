@@ -1,7 +1,6 @@
 package com.example.wallpapercarousel.data
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import java.io.File
@@ -48,25 +47,4 @@ object WallpaperStore {
     fun totalBytes(ctx: Context): Long = runCatching {
         dir(ctx).listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
     }.getOrDefault(0L)
-
-    /**
-     * 把一张位图（画板作品）存进壁纸库，返回文件名。
-     * 统一用 JPEG q95，和手动导入的图片一样走后续的成品图缓存流程。
-     */
-    fun addBitmap(ctx: Context, bitmap: Bitmap, quality: Int = 95): String? {
-        val name = "wp_draw_${System.currentTimeMillis()}_${(0..999).random()}.jpg"
-        val f = file(ctx, name)
-        return try {
-            f.outputStream().use { out ->
-                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
-                    f.delete()
-                    return null
-                }
-            }
-            name
-        } catch (t: Throwable) {
-            f.delete()
-            null
-        }
-    }
 }

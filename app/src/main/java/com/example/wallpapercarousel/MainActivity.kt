@@ -43,7 +43,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
@@ -93,14 +92,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.wallpapercarousel.data.Prefs
-import com.example.wallpapercarousel.draw.DraftMeta
-import com.example.wallpapercarousel.draw.DraftStore
 import com.example.wallpapercarousel.data.WallpaperStore
 import com.example.wallpapercarousel.logic.RotationScheduler
 import com.example.wallpapercarousel.logic.WallpaperApplier
 import com.example.wallpapercarousel.logic.WallpaperCache
-import com.example.wallpapercarousel.ui.DraftListScreen
-import com.example.wallpapercarousel.ui.DrawBoardScreen
 import com.example.wallpapercarousel.ui.GroupCard
 import com.example.wallpapercarousel.ui.GroupEditDialog
 import com.example.wallpapercarousel.ui.GroupSortPage
@@ -204,6 +199,13 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    // 画板功能已移除：清掉历史版本留下的副本目录（贴图 + doc.json），别白占着空间
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            runCatching { java.io.File(ctx.filesDir, "drafts").deleteRecursively() }
+        }
+    }
+
     var settings by remember { mutableStateOf(Prefs.load(ctx)) }
     // SnapshotStateList：拖拽排序时就地移动，避免 pointerInput 因列表重建而被重启
     val wallpapers = remember {
@@ -228,19 +230,8 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     var movingWallpaper by remember { mutableStateOf<String?>(null) }
     var tipsExpanded by remember { mutableStateOf(false) }
 
-    // 0 = 壁纸，1 = 创作（副本列表 / 画板），2 = 我的
+    // 0 = 壁纸，1 = 我的
     var tab by remember { mutableStateOf(0) }
-    // 当前打开的画板内容。真正落盘在 DraftStore，这里只是内存中的工作副本
-    val drawDoc = remember { mutableStateOf(com.example.wallpapercarousel.draw.DrawDoc()) }
-    // null = 停在副本列表；非 null = 正在编辑这个副本
-    var draftOpenId by remember { mutableStateOf<String?>(null) }
-    var draftName by remember { mutableStateOf("") }
-    var drafts by remember { mutableStateOf<List<DraftMeta>>(emptyList()) }
-    var renamingDraft by remember { mutableStateOf<DraftMeta?>(null) }
-    var deletingDraft by remember { mutableStateOf<DraftMeta?>(null) }
-    // 上次落盘时的内容快照：只有画板内容真的变了才写盘，
-    // 避免"打开看一眼就退出"也去重写 doc/缩略图、把更新时间刷成刚刚
-    var savedDoc by remember { mutableStateOf<com.example.wallpapercarousel.draw.DrawDoc?>(null) }
 
     // 当前展示中的协议/隐私页（null 表示没打开）
     var legalDoc by remember { mutableStateOf<LegalDoc?>(null) }
@@ -456,39 +447,6 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         names.forEach { Prefs.setWallpaperGroup(ctx, it, groupId) }
     }
 
-    /** 画板作品：写入壁纸库，并归属到当前正在应用的壁纸集 */
-    fun saveArtwork(bitmap: Bitmap) {
-        scope.launch {
-            val name = withContext(Dispatchers.IO) { WallpaperStore.addBitmap(ctx, bitmap) }
-            if (name == null) {
-                Toast.makeText(ctx, "保存失败，请重试", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            bitmap.recycle()
-            Prefs.setWallpaperNames(ctx, Prefs.getWallpaperNames(ctx) + name)
-            val gid = Prefs.currentGroupId(ctx)
-            Prefs.setWallpaperGroup(ctx, name, gid)
-            refresh()
-            if (Prefs.load(ctx).enabled) RotationScheduler.scheduleNext(ctx)
-            prewarm(listOf(name))
-            val gname = Prefs.groups(ctx).firstOrNull { it.id == gid }?.name ?: "当前壁纸集"
-            Toast.makeText(ctx, "已保存到「$gname」", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    /** 画板作品：导出到手机相册（Pictures/壁纸轮播），不进壁纸库 */
-    fun exportArtwork(bitmap: Bitmap) {
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) { GalleryExport.save(ctx, bitmap) }
-            bitmap.recycle()
-            Toast.makeText(
-                ctx,
-                if (ok) "已导出到相册「Pictures/壁纸轮播」" else "导出失败，请重试",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
-    }
-
     /** 把壁纸导出到相册：优先用已经渲染好的成品图（含裁剪），保证和桌面看到的一致 */
     fun exportWallpaper(name: String) {
         scope.launch {
@@ -506,77 +464,6 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                 if (ok) "已导出到相册「Pictures/壁纸轮播」" else "导出失败，请重试",
                 Toast.LENGTH_SHORT
             ).show()
-        }
-    }
-
-    // ── 画板副本 ──
-
-    fun createDraft() {
-        scope.launch {
-            val meta = withContext(Dispatchers.IO) { DraftStore.create(ctx) }
-            drawDoc.value = com.example.wallpapercarousel.draw.DrawDoc()
-            savedDoc = drawDoc.value
-            draftName = meta.name
-            draftOpenId = meta.id
-            drafts = withContext(Dispatchers.IO) { DraftStore.list(ctx) }
-        }
-    }
-
-    fun openDraft(meta: DraftMeta) {
-        scope.launch {
-            val d = withContext(Dispatchers.IO) { DraftStore.load(ctx, meta.id) }
-            drawDoc.value = d
-            savedDoc = d
-            draftName = meta.name
-            draftOpenId = meta.id
-        }
-    }
-
-    /**
-     * 退出画板：**只有内容变了才存盘**。
-     * 打开看一眼就退出时不写盘，也不会把「上次编辑」刷成刚刚。
-     */
-    fun closeDraft() {
-        val id = draftOpenId ?: return
-        val doc = drawDoc.value
-        val n = draftName
-        draftOpenId = null
-        if (doc == savedDoc) return
-        savedDoc = doc
-        scope.launch {
-            withContext(Dispatchers.IO) { DraftStore.save(ctx, id, n, doc) }
-            drafts = withContext(Dispatchers.IO) { DraftStore.list(ctx) }
-            Toast.makeText(ctx, "已保存到「$n」", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    // 首次进入创作页时把副本列表读出来
-    LaunchedEffect(tab) {
-        if (tab == 1 && draftOpenId == null) {
-            drafts = withContext(Dispatchers.IO) { DraftStore.list(ctx) }
-        }
-    }
-
-    // 退到后台也存一次：避免"切出去被系统杀掉"导致这一版内容丢失
-    val draftLifecycle = LocalLifecycleOwner.current
-    DisposableEffect(draftOpenId) {
-        val id = draftOpenId
-        if (id == null) {
-            onDispose { }
-        } else {
-            val obs = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_STOP) {
-                    val doc = drawDoc.value
-                    if (doc == savedDoc) return@LifecycleEventObserver
-                    val n = draftName
-                    savedDoc = doc
-                    scope.launch {
-                        withContext(Dispatchers.IO) { DraftStore.save(ctx, id, n, doc) }
-                    }
-                }
-            }
-            draftLifecycle.lifecycle.addObserver(obs)
-            onDispose { draftLifecycle.lifecycle.removeObserver(obs) }
         }
     }
 
@@ -774,37 +661,29 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
 
     Scaffold(
         bottomBar = {
-            // 画板是全屏的，不需要底栏（画板自己带顶部操作条）；副本列表要保留底栏
-            if (!(tab == 1 && draftOpenId != null)) {
-                // 自定义紧凑底栏：高度压到 52dp + 系统手势区，比 NavigationBar 的 80dp 矮不少
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    tonalElevation = 2.dp
+            // 自定义紧凑底栏：高度压到 52dp + 系统手势区，比 NavigationBar 的 80dp 矮不少
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                tonalElevation = 2.dp
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .height(52.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .height(52.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        BottomTab(
-                            selected = tab == 0,
-                            icon = Icons.Filled.Home,
-                            label = "壁纸"
-                        ) { tab = 0 }
-                        BottomTab(
-                            selected = tab == 1,
-                            icon = Icons.Filled.Create,
-                            label = "创作"
-                        ) { tab = 1 }
-                        BottomTab(
-                            selected = tab == 2,
-                            icon = Icons.Filled.Person,
-                            label = "我的"
-                        ) { tab = 2 }
-                    }
+                    BottomTab(
+                        selected = tab == 0,
+                        icon = Icons.Filled.Home,
+                        label = "壁纸"
+                    ) { tab = 0 }
+                    BottomTab(
+                        selected = tab == 1,
+                        icon = Icons.Filled.Person,
+                        label = "我的"
+                    ) { tab = 1 }
                 }
             }
         },
@@ -1050,47 +929,6 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             // 右下角不再有 FAB，底部只留一点呼吸空间
             Spacer(Modifier.height(24.dp))
         }
-        } else if (tab == 1) {
-            val openId = draftOpenId
-            if (openId == null) {
-                DraftListScreen(
-                    drafts = drafts,
-                    onCreate = { createDraft() },
-                    onOpen = { openDraft(it) },
-                    onRename = { renamingDraft = it },
-                    onDuplicate = { meta ->
-                        scope.launch {
-                            val copy = withContext(Dispatchers.IO) {
-                                DraftStore.duplicate(ctx, meta.id)
-                            }
-                            drafts = withContext(Dispatchers.IO) { DraftStore.list(ctx) }
-                            Toast.makeText(
-                                ctx,
-                                if (copy != null) "已复制为「${copy.name}」" else "复制失败，请重试",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    },
-                    onDelete = { deletingDraft = it },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding)
-                )
-            } else {
-                // key(openId)：换副本时重建整个画板，撤销栈/选区/工具状态不能串到另一份稿子上
-                key(openId) {
-                    DrawBoardScreen(
-                        docState = drawDoc,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(padding),
-                        title = draftName,
-                        onExit = { closeDraft() },
-                        onSave = { bmp -> saveArtwork(bmp) },
-                        onExport = { bmp -> exportArtwork(bmp) }
-                    )
-                }
-            }
         } else {
             ProfileScreen(
                 versionName = versionName,
@@ -1108,61 +946,6 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     // ── 用户协议 / 隐私政策 / 开源许可 ──
     legalDoc?.let { doc ->
         LegalDocPage(doc = doc, onClose = { legalDoc = null })
-    }
-
-    // ── 副本重命名 ──
-    renamingDraft?.let { meta ->
-        var text by remember(meta.id) { mutableStateOf(meta.name) }
-        AlertDialog(
-            onDismissRequest = { renamingDraft = null },
-            title = { Text("重命名副本") },
-            text = {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { if (it.length <= 24) text = it },
-                    singleLine = true,
-                    label = { Text("名称") }
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = text.isNotBlank(),
-                    onClick = {
-                        val n = text.trim()
-                        renamingDraft = null
-                        scope.launch {
-                            withContext(Dispatchers.IO) { DraftStore.rename(ctx, meta.id, n) }
-                            if (draftOpenId == meta.id) draftName = n
-                            drafts = withContext(Dispatchers.IO) { DraftStore.list(ctx) }
-                        }
-                    }
-                ) { Text("保存") }
-            },
-            dismissButton = {
-                TextButton(onClick = { renamingDraft = null }) { Text("取消") }
-            }
-        )
-    }
-
-    // ── 删除副本 ──
-    deletingDraft?.let { meta ->
-        AlertDialog(
-            onDismissRequest = { deletingDraft = null },
-            title = { Text("删除副本") },
-            text = { Text("「${meta.name}」和里面的内容会一起删除，无法恢复。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    deletingDraft = null
-                    scope.launch {
-                        withContext(Dispatchers.IO) { DraftStore.delete(ctx, meta.id) }
-                        drafts = withContext(Dispatchers.IO) { DraftStore.list(ctx) }
-                    }
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletingDraft = null }) { Text("取消") }
-            }
-        )
     }
 
     // ── 裁剪预览页 ──
