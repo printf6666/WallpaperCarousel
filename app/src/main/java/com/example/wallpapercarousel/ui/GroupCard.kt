@@ -134,7 +134,7 @@ fun GroupCard(
                 IconButton(onClick = onSettings, modifier = Modifier.size(30.dp)) {
                     Icon(
                         Icons.Filled.Settings,
-                        contentDescription = "编辑壁纸集",
+                        contentDescription = "设置",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(17.dp)
                     )

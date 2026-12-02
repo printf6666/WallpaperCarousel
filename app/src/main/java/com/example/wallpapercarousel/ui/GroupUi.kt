@@ -67,7 +67,7 @@ fun GroupEditDialog(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {
                 Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
-                    Text("编辑壁纸集", style = MaterialTheme.typography.titleLarge)
+                    Text("设置", style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(14.dp))
 
                     OutlinedTextField(
