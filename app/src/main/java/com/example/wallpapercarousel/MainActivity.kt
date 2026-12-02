@@ -3,7 +3,6 @@ package com.example.wallpapercarousel
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
@@ -46,13 +45,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Card
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -467,6 +463,26 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         Toast.makeText(ctx, "已删除 ${names.size} 张壁纸", Toast.LENGTH_SHORT).show()
     }
 
+    /**
+     * 把选中壁纸的**原文件**存到相册。
+     *
+     * 不做裁剪、不重新压缩：这一条的用途是"本地丢了还能找回来"，
+     * 重新编码会掉画质、丢 EXIF，就不是原图了。
+     */
+    fun saveOriginals(names: List<String>) {
+        if (names.isEmpty()) return
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                GalleryExport.saveOriginals(ctx, names.map { WallpaperStore.file(ctx, it) })
+            }
+            Toast.makeText(
+                ctx,
+                if (ok > 0) "已保存 $ok 张原图到相册" else "保存失败，请重试",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
     /** 批量移动：只改归属，不动文件 */
     fun moveWallpapers(names: List<String>, target: Prefs.Group) {
         if (names.isEmpty()) return
@@ -478,26 +494,6 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     /** 新加的壁纸进"当前应用的组" */
     fun assignToGroup(names: List<String>, groupId: String) {
         names.forEach { Prefs.setWallpaperGroup(ctx, it, groupId) }
-    }
-
-    /** 把壁纸导出到相册：优先用已经渲染好的成品图（含裁剪），保证和桌面看到的一致 */
-    fun exportWallpaper(name: String) {
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                val src = WallpaperStore.file(ctx, name)
-                val rendered = WallpaperCache.ensure(ctx, src, Prefs.getCrop(ctx, name)) ?: src
-                val bmp = BitmapFactory.decodeFile(rendered.absolutePath)
-                    ?: return@withContext false
-                val r = GalleryExport.save(ctx, bmp)
-                bmp.recycle()
-                r
-            }
-            Toast.makeText(
-                ctx,
-                if (ok) "已导出到相册「Pictures/壁纸轮播」" else "导出失败，请重试",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
     }
 
     // 消费系统分享进来的图片：复制进壁纸库、刷新列表，然后清空信号避免重复处理
@@ -964,7 +960,6 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                 if (crop == null) Prefs.clearCrop(ctx, name) else Prefs.setCrop(ctx, name, crop)
                 useWallpaper(name)
             },
-            onExport = { exportWallpaper(name) }
         )
     }
 
@@ -983,7 +978,8 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             onItemClick = { movingWallpaper = it },
             onCommit = { ordered -> applyGroupOrder(organizingGroup, ordered) },
             onDelete = { names -> deleteWallpapers(names) },
-            onMove = { names, target -> moveWallpapers(names, target) }
+            onMove = { names, target -> moveWallpapers(names, target) },
+            onSaveOriginals = { names -> saveOriginals(names) }
         )
     }
 
@@ -1235,8 +1231,7 @@ fun CropDialog(
     aspect: Float,
     initial: RectF?,
     onDismiss: () -> Unit,
-    onConfirm: (RectF?) -> Unit,
-    onExport: () -> Unit = {}
+    onConfirm: (RectF?) -> Unit
 ) {
     val ctx = LocalContext.current
     val path = remember(name) { WallpaperStore.file(ctx, name).absolutePath }
@@ -1319,39 +1314,7 @@ fun CropDialog(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 标题行右侧的「更多」：导出到相册 / 删除这张
-                var menu by remember { mutableStateOf(false) }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "调整裁剪",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Box {
-                        IconButton(
-                            onClick = { menu = true },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                Icons.Filled.MoreVert,
-                                contentDescription = "更多",
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = menu,
-                            onDismissRequest = { menu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("导出到相册") },
-                                onClick = {
-                                    menu = false
-                                    onExport()
-                                }
-                            )
-                        }
-                    }
-                }
+                Text("调整裁剪", style = MaterialTheme.typography.titleMedium)
 
                 val screenH = LocalConfiguration.current.screenHeightDp.dp
                 BoxWithConstraints(

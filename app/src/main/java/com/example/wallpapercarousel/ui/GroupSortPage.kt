@@ -104,6 +104,8 @@ fun GroupSortPage(
     onCommit: (List<String>) -> Unit,
     onDelete: (List<String>) -> Unit,
     onMove: (List<String>, Prefs.Group) -> Unit,
+    /** 把选中壁纸的原文件存进相册（不裁剪、不重压缩） */
+    onSaveOriginals: (List<String>) -> Unit,
 ) {
     // 只在切换壁纸集时重建：父层因落库刷新不会打断正在进行的拖拽
     val order = remember(group.id) { mutableStateListOf<String>().apply { addAll(items) } }
@@ -177,6 +179,14 @@ fun GroupSortPage(
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f)
                         )
+                        TextButton(
+                            onClick = {
+                                val names = selected.toList()
+                                exitSelect()
+                                onSaveOriginals(names)
+                            },
+                            enabled = selected.isNotEmpty()
+                        ) { Text("存相册") }
                         TextButton(onClick = { showMove = true }, enabled = selected.isNotEmpty()) {
                             Text("移动")
                         }
