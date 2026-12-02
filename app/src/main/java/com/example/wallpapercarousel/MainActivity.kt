@@ -24,8 +24,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -42,15 +40,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -110,6 +113,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import androidx.compose.foundation.Canvas
@@ -192,7 +196,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     val ctx = LocalContext.current
@@ -225,7 +229,9 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     // 排序页对应的壁纸集 id（null 表示未打开）
     var sortingGroupId by remember { mutableStateOf<String?>(null) }
     // 排序页里点缩略图 → 移动到其它壁纸集
-    var tipsExpanded by remember { mutableStateOf(false) }
+    // 轮换间隔下拉 / 后台保障详情弹窗
+    var intervalMenu by remember { mutableStateOf(false) }
+    var showPermissionSheet by remember { mutableStateOf(false) }
 
     // 被眼睛暂时排除、不参与自动轮换的壁纸
     var excluded by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -675,8 +681,6 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         )
     }
 
-    val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
-
     val presets = remember {
         listOf(
             "1分钟" to 1, "5分钟" to 5, "15分钟" to 15, "30分钟" to 30,
@@ -694,41 +698,34 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // ── 运行状态 + 基本设置 ──
+            // ── 运行状态（紧凑：设置项收进下拉/弹窗，把首屏留给壁纸）──
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("自动轮换", style = MaterialTheme.typography.titleMedium)
-                            val status = when {
-                                !settings.enabled -> "已停用"
-                                wallpapers.isEmpty() -> "已暂停 · 还没有壁纸"
-                                nextAt > 0 -> "运行中 · 下次更换 ${fmt.format(Date(nextAt))}"
-                                else -> "运行中"
-                            }
-                            Text(
-                                status,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Text(
+                            "自动轮换",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        // 立即换一张：从整行大按钮缩成一个小图标
+                        IconButton(
+                            onClick = { rotateNow() },
+                            enabled = wallpapers.isNotEmpty(),
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.Refresh,
+                                contentDescription = "立即换一张",
+                                modifier = Modifier.size(18.dp),
+                                tint = if (wallpapers.isNotEmpty()) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                }
                             )
-                            if (lastApplied.isNotEmpty()) {
-                                Text(
-                                    "上次应用：$lastApplied",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            // 只在"上一轮没正常换成"时出现，成功换图后自动消失
-                            if (lastNote.isNotEmpty()) {
-                                Text(
-                                    lastNote,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
                         }
                         Switch(
                             checked = settings.enabled,
@@ -742,74 +739,114 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                         )
                     }
 
-                    Text("轮换间隔", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        presets.forEach { (label, minutes) ->
-                            FilterChip(
-                                selected = settings.intervalMinutes == minutes,
-                                onClick = { update(settings.copy(intervalMinutes = minutes)) },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-
-                    // 切换方式（组内顺序 / 组内随机）只在壁纸集卡片的「设置」里改，
-                    // 主界面不再提供入口，避免同一个设置有两个地方可改。
-
-                    Button(
-                        onClick = { rotateNow() },
-                        enabled = wallpapers.isNotEmpty(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("立即换一张") }
-                }
-            }
-
-            // ── 后台运行保障 ──
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text("后台运行保障", style = MaterialTheme.typography.titleMedium)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             when {
-                                Build.VERSION.SDK_INT < 31 -> "精确闹钟：系统无需额外授权"
-                                canExact -> "精确闹钟：已授权"
-                                else -> "精确闹钟：未授权"
+                                !settings.enabled -> "已停用"
+                                wallpapers.isEmpty() -> "已暂停 · 还没有壁纸"
+                                nextAt > 0 -> "运行中 · 下次 ${nextTimeText(nextAt)}"
+                                else -> "运行中"
                             },
-                            modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                        if (Build.VERSION.SDK_INT >= 31 && !canExact) {
-                            TextButton(onClick = { requestExactAlarm() }) { Text("去授权") }
+                        // 轮换间隔：点开才展开，不再用 9 个 chip 铺满两三行
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { intervalMenu = true }
+                                    .padding(start = 8.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "每 " + (
+                                        presets.firstOrNull { it.second == settings.intervalMinutes }?.first
+                                            ?: "${settings.intervalMinutes}分钟"
+                                        ),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Icon(
+                                    Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = intervalMenu,
+                                onDismissRequest = { intervalMenu = false }
+                            ) {
+                                presets.forEach { (label, minutes) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        trailingIcon = {
+                                            if (settings.intervalMinutes == minutes) {
+                                                Icon(
+                                                    Icons.Filled.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            intervalMenu = false
+                                            update(settings.copy(intervalMinutes = minutes))
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+
+                    // 只在"上一轮没正常换成"时出现，成功换图后自动消失
+                    if (lastNote.isNotEmpty()) {
                         Text(
-                            if (ignoringBattery) "电池优化：已加入白名单" else "电池优化：未加入白名单",
-                            modifier = Modifier.weight(1f),
+                            lastNote,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (!ignoringBattery) {
-                            TextButton(onClick = { requestIgnoreBatteryOpt() }) { Text("去设置") }
-                        }
-                    }
-                    TextButton(onClick = { tipsExpanded = !tipsExpanded }) {
-                        Text(if (tipsExpanded) "收起设置指引" else "后台运行设置指引")
-                    }
-                    if (tipsExpanded) {
-                        Text(
-                            "1. 系统设置 → 应用管理 → 壁纸轮播 → 允许自启动 / 后台活动\n" +
-                                "2. 系统设置 → 电池 → 本应用 → 关闭省电限制 / 允许后台运行\n" +
-                                "3. 最近任务界面锁定本应用，避免被一键清理\n" +
-                                "4. 不同品牌菜单名称不同，以系统实际显示为准",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 2.dp)
                         )
                     }
+                }
+            }
+
+            // ── 后台运行保障：压成一行状态，点开才看细节 ──
+            val backgroundOk = (Build.VERSION.SDK_INT < 31 || canExact) && ignoringBattery
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { showPermissionSheet = true }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (backgroundOk) Color(0xFF43A047) else Color(0xFFFB8C00))
+                    )
+                    Spacer(Modifier.width(9.dp))
+                    Text(
+                        if (backgroundOk) "后台运行已优化" else "后台运行还有待设置项",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        Icons.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
@@ -826,9 +863,9 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             // 只有一个壁纸集时没有"排序"可言，提示里就不带长按排序那一段
             Text(
                 if (displayGroups.size > 1) {
-                    "长按壁纸集可排序 · 壁纸集可左右滑动 · 点击壁纸可编辑"
+                    "长按壁纸集可排序 · 壁纸集可左右滑动 · 铅笔进编辑"
                 } else {
-                    "壁纸集可左右滑动 · 点击壁纸可编辑"
+                    "壁纸集可左右滑动 · 铅笔进编辑"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -836,6 +873,35 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                 overflow = TextOverflow.Ellipsis
             )
 
+            if (wallpapers.isEmpty()) {
+                // 首次使用的引导：比起几张空卡片，直接告诉用户下一步做什么
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            "还没有壁纸",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "选几张图加进来，桌面就会按间隔自动轮换",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Button(onClick = {
+                            val g = groups.firstOrNull { it.id == currentGroupId }
+                                ?: groups.firstOrNull()
+                            if (g != null) addToGroup(g)
+                        }) { Text("添加壁纸") }
+                    }
+                }
+            } else {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -923,6 +989,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                     }
                 }
             }
+            }
 
             if (versionName.isNotEmpty()) {
                 Text(
@@ -936,6 +1003,54 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
 
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    // ── 后台运行保障详情 ──
+    if (showPermissionSheet) {
+        AlertDialog(
+            onDismissRequest = { showPermissionSheet = false },
+            title = { Text("后台运行保障") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            when {
+                                Build.VERSION.SDK_INT < 31 -> "精确闹钟：系统无需额外授权"
+                                canExact -> "精确闹钟：已授权"
+                                else -> "精确闹钟：未授权，换壁纸可能不准时"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (Build.VERSION.SDK_INT >= 31 && !canExact) {
+                            TextButton(onClick = { requestExactAlarm() }) { Text("去授权") }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (ignoringBattery) "电池优化：已加入白名单"
+                            else "电池优化：未加入，后台可能被系统清理",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!ignoringBattery) {
+                            TextButton(onClick = { requestIgnoreBatteryOpt() }) { Text("去设置") }
+                        }
+                    }
+                    Text(
+                        "1. 系统设置 → 应用管理 → 壁纸轮播 → 允许自启动 / 后台活动\n" +
+                            "2. 系统设置 → 电池 → 本应用 → 关闭省电限制 / 允许后台运行\n" +
+                            "3. 最近任务界面锁定本应用，避免被一键清理\n" +
+                            "4. 不同品牌菜单名称不同，以系统实际显示为准",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPermissionSheet = false }) { Text("知道了") }
+            }
+        )
     }
 
     // ── 裁剪预览页 ──
@@ -1013,6 +1128,23 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                 TextButton(onClick = { pendingDeleteGroup = null }) { Text("取消") }
             }
         )
+    }
+}
+
+/**
+ * 下次更换时间的口语化写法：今天 / 明天 / 具体日期。
+ * 比 "12-02 11:45" 更符合"我还剩多久"的直觉。
+ */
+private fun nextTimeText(ts: Long): String {
+    val now = Calendar.getInstance()
+    val target = Calendar.getInstance().apply { timeInMillis = ts }
+    val hm = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ts))
+    return when {
+        now.get(Calendar.YEAR) != target.get(Calendar.YEAR) ->
+            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(ts))
+        now.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR) -> "今天 $hm"
+        now.get(Calendar.DAY_OF_YEAR) + 1 == target.get(Calendar.DAY_OF_YEAR) -> "明天 $hm"
+        else -> SimpleDateFormat("M月d日 HH:mm", Locale.getDefault()).format(Date(ts))
     }
 }
 

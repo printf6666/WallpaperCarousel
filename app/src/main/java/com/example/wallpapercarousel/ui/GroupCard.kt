@@ -2,6 +2,7 @@ package com.example.wallpapercarousel.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,15 +22,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -88,21 +85,61 @@ fun GroupCard(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 第一行：名称（数量）+ 描边小加号（往本组加图）+ 齿轮（编辑本组）
+            // 单行头部：名称（数量） + 应用/应用中 + 整理 + 齿轮 + 加号
+            // 原来"应用 / 排序"独占一整行，卡片高 200dp 一屏只看得到一个半；压成一行后约 160dp
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "${group.name}（${items.size}）",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedIconButton(
-                    onClick = onAdd,
-                    modifier = Modifier.size(36.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
-                ) {
+                if (isActive) {
+                    Text(
+                        "应用中",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                } else {
+                    Text(
+                        "应用",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                                RoundedCornerShape(50)
+                            )
+                            .clickable(onClick = onApply)
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+                Text(
+                    "整理",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onSort)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+                IconButton(onClick = onSettings, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        Icons.Filled.Settings,
+                        contentDescription = "编辑壁纸集",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+                IconButton(onClick = onAdd, modifier = Modifier.size(30.dp)) {
                     Icon(
                         Icons.Filled.Add,
                         contentDescription = "向这个壁纸集添加壁纸",
@@ -110,35 +147,6 @@ fun GroupCard(
                         modifier = Modifier.size(18.dp)
                     )
                 }
-                Spacer(Modifier.width(4.dp))
-                IconButton(onClick = onSettings, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        Icons.Filled.Settings,
-                        contentDescription = "编辑壁纸集",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            // 第二行：应用 / 排序 平分整行，点击区域比挤在标题行里大得多
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // 「应用」→ 该组成为当前播放的组；已是当前组时显示「应用中」并停用点击
-                Button(
-                    onClick = onApply,
-                    enabled = !isActive,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        disabledContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        disabledContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                ) { Text(if (isActive) "应用中" else "应用") }
-                OutlinedButton(
-                    onClick = onSort,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) { Text("整理") }
             }
 
             if (items.isEmpty()) {
