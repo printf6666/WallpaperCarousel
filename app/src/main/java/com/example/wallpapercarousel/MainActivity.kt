@@ -225,7 +225,6 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     // 排序页对应的壁纸集 id（null 表示未打开）
     var sortingGroupId by remember { mutableStateOf<String?>(null) }
     // 排序页里点缩略图 → 移动到其它壁纸集
-    var movingWallpaper by remember { mutableStateOf<String?>(null) }
     var tipsExpanded by remember { mutableStateOf(false) }
 
     // 被眼睛暂时排除、不参与自动轮换的壁纸
@@ -481,14 +480,6 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                 Toast.LENGTH_SHORT
             ).show()
         }
-    }
-
-    /** 批量移动：只改归属，不动文件 */
-    fun moveWallpapers(names: List<String>, target: Prefs.Group) {
-        if (names.isEmpty()) return
-        names.forEach { Prefs.setWallpaperGroup(ctx, it, target.id) }
-        refresh()
-        Toast.makeText(ctx, "已移动 ${names.size} 张到「${target.name}」", Toast.LENGTH_SHORT).show()
     }
 
     /** 新加的壁纸进"当前应用的组" */
@@ -970,55 +961,10 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             group = organizingGroup,
             items = wallpapers.filter { Prefs.wallpaperGroup(ctx, it) == organizingGroup.id },
             currentName = currentName,
-            allGroups = groups,
-            groupCounts = groups.associate { g ->
-                g.id to wallpapers.count { Prefs.wallpaperGroup(ctx, it) == g.id }
-            },
             onDismiss = { sortingGroupId = null },
-            onItemClick = { movingWallpaper = it },
             onCommit = { ordered -> applyGroupOrder(organizingGroup, ordered) },
             onDelete = { names -> deleteWallpapers(names) },
-            onMove = { names, target -> moveWallpapers(names, target) },
             onSaveOriginals = { names -> saveOriginals(names) }
-        )
-    }
-
-    // ── 把某张壁纸移到其它壁纸集 ──
-    movingWallpaper?.let { name ->
-        val owner = Prefs.wallpaperGroup(ctx, name)
-        AlertDialog(
-            onDismissRequest = { movingWallpaper = null },
-            title = { Text("移动到壁纸集") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    groups.forEach { g ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    Prefs.setWallpaperGroup(ctx, name, g.id)
-                                    movingWallpaper = null
-                                    refresh()
-                                    Toast.makeText(ctx, "已移到「${g.name}」", Toast.LENGTH_SHORT).show()
-                                }
-                                .padding(vertical = 12.dp, horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(g.name, modifier = Modifier.weight(1f))
-                            if (g.id == owner) {
-                                Text(
-                                    "当前",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { movingWallpaper = null }) { Text("取消") }
-            }
         )
     }
 
