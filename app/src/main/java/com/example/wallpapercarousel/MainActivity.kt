@@ -520,6 +520,8 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 // 先带提示地查一次：刚从权限页返回，能立刻把"未授权"改成"已授权"
                 refreshPermissions(notify = true)
+                // 覆盖安装/被强停会清掉闹钟，这里把断掉的轮换链接回去
+                RotationScheduler.ensureAlive(ctx)
                 refresh()
                 resumeTick++
             }
@@ -578,6 +580,10 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     /**
      * 一键使用指定壁纸：直接写入桌面壁纸，不弹窗、不跳转，仅用 Toast 给一句反馈。
      * 同时把"上次播放位置"指向这张，顺序轮播下次从这里继续。
+     *
+     * 手动应用也算"换过一张"，所以成功后把倒计时重新排一遍（现在 + 间隔），
+     * 不能沿用原来的闹钟：否则刚挑好的图可能几十秒后就被自动换掉；
+     * 而且旧闹钟一旦被系统清掉（覆盖安装/强停），轮换链就再也接不上了。
      */
     fun applyWallpaper(name: String, okText: String) {
         scope.launch {
@@ -591,6 +597,11 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                 currentName = name
                 lastApplied = Prefs.getLastApplied(ctx)
                 lastNote = ""
+                // 刷新冷却：从这一刻重新计时，interval 分钟后再换下一张
+                if (Prefs.load(ctx).enabled) {
+                    RotationScheduler.scheduleNext(ctx)
+                    nextAt = Prefs.getNextTriggerAt(ctx)
+                }
                 Toast.makeText(ctx, okText, Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(ctx, "应用失败，请重试", Toast.LENGTH_SHORT).show()

@@ -58,4 +58,21 @@ object RotationScheduler {
 
     /** 设置变化后调用：重新排定或取消 */
     fun onSettingsChanged(ctx: Context) = scheduleNext(ctx)
+
+    /**
+     * 保证轮换链没断。
+     *
+     * 闹钟是一次性的，靠每次触发后重新续排。但系统在**应用被覆盖安装/强制停止**时会
+     * 把该应用的所有闹钟一并清掉，而 [Prefs.getNextTriggerAt] 里还留着旧时间戳 ——
+     * 于是"开关是开的、界面上也写着下次几点"，实际却再也不会响，只能手动点一次才会接上。
+     *
+     * 所以每次打开应用/回到前台时检查一次：已开启，但下一次触发时间不存在或已经过去，
+     * 就补排一次（从现在起算一个完整间隔）。正在倒计时的正常闹钟不会被动到。
+     */
+    fun ensureAlive(ctx: Context) {
+        if (!Prefs.load(ctx).enabled) return
+        if (Prefs.getWallpaperNames(ctx).isEmpty()) return
+        if (Prefs.getNextTriggerAt(ctx) > System.currentTimeMillis()) return
+        scheduleNext(ctx)
+    }
 }
