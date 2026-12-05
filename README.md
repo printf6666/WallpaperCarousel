@@ -64,6 +64,7 @@
 - 定时：`AlarmManager.setExactAndAllowWhileIdle()` 逐次续排（无精确闹钟权限自动降级）
 - 壁纸尺寸：严格等于屏幕自然分辨率（与系统品牌、桌面实现、当前旋转无关），系统端 scale 恒为 1（不会放大数倍/靠左）。**注意**：不使用 `WallpaperManager.getDesiredMinimumWidth()`——不同桌面对"期望尺寸"的解释不一致（有的会返回约 2 倍屏宽表示可滚动），按它出图会在部分系统上被居中裁剪放大；统一按屏幕尺寸生成，所有设备观感一致
 - 系统兼容：只使用 Android 标准接口（`WallpaperManager` / `AlarmManager` / `PowerManager` / `Settings`），不读取厂商标识、不区分品牌、不调用任何厂商私有设置页；设置页跳转失败时统一退回到应用详情页。同一份代码在 Android 10+ 设备上行为一致
+- 列表缩略图：内存 LRU 缓存（上限取堆的 1/8）+ 解码时直接裁成正方形 RGB_565（单张约 130KB），解码并发限制为 4，壁纸几十张也不会一屏同时解码把内存和 CPU 打满
 - 图片复制到应用私有目录 `filesDir/wallpapers/`，列表顺序存于 SharedPreferences
 - 壁纸集：组结构（名称/组内方式）存 `groups` JSON；壁纸归属存 `grp_<文件名>`；
   组内顺序不单独存，取壁纸在全局有序列表中的相对顺序，排序页松手时只重排本组占用的槽位

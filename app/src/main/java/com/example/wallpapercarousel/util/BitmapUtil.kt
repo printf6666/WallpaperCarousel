@@ -6,6 +6,10 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.util.LruCache
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import java.io.File
 import kotlin.math.abs
 
@@ -145,6 +149,58 @@ object BitmapUtil {
             }
         }
         return Rect(l, t, r, b)
+    }
+
+    /**
+     * 缩略图内存缓存。
+     *
+     * 之前每次滚动都是"解码磁盘 → 显示"，一张 4K 图即使降采样也要几十毫秒，
+     * 来回滑两下就明显卡。缓存之后同一个文件只解码一次。
+     *
+     * 容量取可用堆的 1/8（按 KB 计），满了由 LruCache 自己淘汰最久未用的。
+     */
+    private val thumbCache: LruCache<String, Bitmap> by lazy {
+        val maxKb = (Runtime.getRuntime().maxMemory() / 1024L / 8L).toInt().coerceAtLeast(4096)
+        object : LruCache<String, Bitmap>(maxKb) {
+            override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+        }
+    }
+
+    /**
+     * 缩略图解码专用调度器：并发限制在 4。
+     *
+     * 一屏进来几十张时，如果全部同时解码，瞬时内存会翻几倍还抢 CPU；
+     * 排队解码虽然慢一点点，但整个过程是平滑的，不会卡一下。
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val thumbDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(4)
+
+    private fun thumbKey(path: String, reqSize: Int) = "$reqSize|$path"
+
+    /** 只查缓存，不解码；主线程可调用（一次 map 查询） */
+    fun peekThumb(path: String, reqSize: Int): Bitmap? {
+        val key = thumbKey(path, reqSize)
+        val b = thumbCache.get(key) ?: return null
+        if (b.isRecycled) {
+            thumbCache.remove(key)
+            return null
+        }
+        return b
+    }
+
+    /**
+     * 取列表缩略图：命中缓存直接返回，否则解码后存缓存（请在 IO 线程调用）。
+     *
+     * 用 [decodeCenterCrop] 直接出**正方形 + RGB_565**，而不是"原比例降采样"：
+     * 缩略图在列表里本来就是按正方形居中裁剪显示的，提前裁掉多余部分，
+     * 单张内存从约 580KB 降到约 130KB，几十张一起也不吃紧。
+     */
+    fun thumb(file: File, reqSize: Int): Bitmap? {
+        val key = thumbKey(file.absolutePath, reqSize)
+        peekThumb(file.absolutePath, reqSize)?.let { return it }
+        val b = decodeCenterCrop(file, reqSize, reqSize, null) ?: return null
+        thumbCache.put(key, b)
+        return b
     }
 
     /** 列表缩略图解码 */

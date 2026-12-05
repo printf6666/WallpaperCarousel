@@ -411,9 +411,13 @@ fun GroupSortPage(
 @Composable
 private fun BoxScope.SortThumb(name: String, isCurrent: Boolean) {
     val ctx = LocalContext.current
-    val bmp by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = name) {
-        value = withContext(Dispatchers.IO) {
-            BitmapUtil.decodeScaled(WallpaperStore.file(ctx, name).absolutePath, 256)
+    val thumbFile = remember(name) { WallpaperStore.file(ctx, name) }
+    val bmp by produceState<android.graphics.Bitmap?>(
+        initialValue = BitmapUtil.peekThumb(thumbFile.absolutePath, 256),
+        key1 = name
+    ) {
+        if (value == null) {
+            value = withContext(BitmapUtil.thumbDispatcher) { BitmapUtil.thumb(thumbFile, 256) }
         }
     }
     val b = bmp

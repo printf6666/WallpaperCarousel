@@ -235,6 +235,10 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
 
     // 被眼睛暂时排除、不参与自动轮换的壁纸
     var excluded by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 壁纸 → 所属壁纸集 的索引，在 refresh / 排序落库时重建。
+    // 以前是在渲染时对每个集遍历一次全部壁纸并逐张查 SharedPreferences，
+    // 壁纸一多（几十张 × 几个集）每帧几百次查询，滑动就掉帧。
+    var itemsByGroup by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
 
     // 版本号只读一次：包信息不会在运行期变化
     val versionName = remember {
@@ -330,6 +334,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             wallpapers.clear()
             wallpapers.addAll(names)
         }
+        itemsByGroup = wallpapers.groupBy { Prefs.wallpaperGroup(ctx, it) }
         groups = Prefs.groups(ctx)
         currentGroupId = Prefs.currentGroupId(ctx)
         nextAt = Prefs.getNextTriggerAt(ctx)
@@ -442,6 +447,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         if (slots.map { wallpapers[it] }.toSet() != ordered.toSet()) return
         slots.forEachIndexed { i, slot -> wallpapers[slot] = ordered[i] }
         Prefs.setWallpaperNames(ctx, wallpapers.toList())
+        itemsByGroup = wallpapers.groupBy { Prefs.wallpaperGroup(ctx, it) }
     }
 
     /** 眼睛：临时把这张排除出轮换（或恢复）。只影响自动轮换，手动「使用」仍然可以 */
@@ -967,7 +973,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                 displayGroups.forEach { g ->
                     key(g.id) {
                         val dragging = draggingGroupId == g.id
-                        val items = wallpapers.filter { Prefs.wallpaperGroup(ctx, it) == g.id }
+                        val items = itemsByGroup[g.id].orEmpty()
                         // 外面这层只负责测量槽位位置：里面那层做拖拽位移，测量结果不受影响
                         Box(
                             modifier = Modifier
@@ -1239,9 +1245,14 @@ fun WallpaperItem(
             .clip(RoundedCornerShape(12.dp))
             // 缩略图本身不响应点击：编辑只走右上角铅笔，避免滑动时误触进编辑页
     ) {
-        val bitmap by produceState<Bitmap?>(initialValue = null, key1 = name) {
-            value = withContext(Dispatchers.IO) {
-                BitmapUtil.decodeScaled(WallpaperStore.file(ctx, name).absolutePath, 256)
+        val thumbFile = remember(name) { WallpaperStore.file(ctx, name) }
+        // 命中缓存时首帧就有图，不会先闪一下占位色
+        val bitmap by produceState<Bitmap?>(
+            initialValue = BitmapUtil.peekThumb(thumbFile.absolutePath, 256),
+            key1 = name
+        ) {
+            if (value == null) {
+                value = withContext(BitmapUtil.thumbDispatcher) { BitmapUtil.thumb(thumbFile, 256) }
             }
         }
         val bmp = bitmap
