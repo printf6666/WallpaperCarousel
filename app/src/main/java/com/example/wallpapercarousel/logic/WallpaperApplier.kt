@@ -69,9 +69,9 @@ object WallpaperApplier {
         val lastName = Prefs.getLastName(context)
         val idx = when {
             random && pool.size > 1 -> {
-                // 排除上一张，避免连续重复
+                // 排除上一张避免连续重复，再按权重抽
                 val candidates = pool.filter { it != lastName }
-                pool.indexOf(candidates.random())
+                pool.indexOf(weightedPick(context, candidates))
             }
             else -> {
                 val li = pool.indexOf(lastName)
@@ -93,6 +93,26 @@ object WallpaperApplier {
 
         if (reschedule) RotationScheduler.scheduleNext(context)
         return ok
+    }
+
+    /**
+     * 按权重抽一张。
+     *
+     * 权重默认 1，全为 1 时就是等概率；权重 3 的壁纸被抽中的概率是权重 1 的三倍。
+     * 用"累加区间"而不是把壁纸按权重重复放进候选池 —— 后者在权重很大时会白构造一个大列表。
+     */
+    private fun weightedPick(context: Context, candidates: List<String>): String {
+        var total = 0L
+        val weights = LongArray(candidates.size) { i ->
+            Prefs.weight(context, candidates[i]).toLong().also { total += it }
+        }
+        if (total <= 0L) return candidates.random()
+        var r = (Math.random() * total).toLong().coerceIn(0L, total - 1)
+        for (i in candidates.indices) {
+            r -= weights[i]
+            if (r < 0) return candidates[i]
+        }
+        return candidates.last()
     }
 
     /**

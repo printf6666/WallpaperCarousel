@@ -249,6 +249,28 @@ object Prefs {
     fun clearExcluded(ctx: Context, name: String) =
         sp(ctx).edit().remove("excl_$name").apply()
 
+    // ── 轮换权重 ──
+    // 默认 1；只有非 1 的才落盘（"w_<文件名>"），所以绝大多数壁纸不占存储。
+
+    fun weight(ctx: Context, name: String): Int =
+        sp(ctx).getInt("w_$name", 1).coerceIn(1, 10)
+
+    fun setWeight(ctx: Context, name: String, w: Int) {
+        val v = w.coerceIn(1, 10)
+        sp(ctx).edit().apply {
+            if (v <= 1) remove("w_$name") else putInt("w_$name", v)
+        }.apply()
+    }
+
+    fun clearWeight(ctx: Context, name: String) = sp(ctx).edit().remove("w_$name").apply()
+
+    /** 一次性读出所有非默认权重，避免逐张查询 */
+    fun weights(ctx: Context): Map<String, Int> = sp(ctx).all
+        .mapNotNull { (k, v) ->
+            if (k.startsWith("w_") && v is Int) k.removePrefix("w_") to v else null
+        }
+        .toMap()
+
     fun excludedNames(ctx: Context): Set<String> = sp(ctx).all
         .filter { (k, v) -> k.startsWith("excl_") && v == true }
         .keys

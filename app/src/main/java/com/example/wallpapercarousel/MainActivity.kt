@@ -71,6 +71,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -235,6 +236,8 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
 
     // 被眼睛暂时排除、不参与自动轮换的壁纸
     var excluded by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 非默认的轮换权重（默认 1，只有改过的才在这里）
+    var weights by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     // 壁纸 → 所属壁纸集 的索引，在 refresh / 排序落库时重建。
     // 以前是在渲染时对每个集遍历一次全部壁纸并逐张查 SharedPreferences，
     // 壁纸一多（几十张 × 几个集）每帧几百次查询，滑动就掉帧。
@@ -342,6 +345,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         lastNote = Prefs.getLastNote(ctx)
         currentName = Prefs.getLastName(ctx)
         excluded = Prefs.excludedNames(ctx)
+        weights = Prefs.weights(ctx)
         refreshPermissions()
     }
 
@@ -412,6 +416,8 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             WallpaperStore.remove(ctx, name)
             Prefs.clearCrop(ctx, name)
             Prefs.clearWallpaperGroup(ctx, name)
+            Prefs.clearExcluded(ctx, name)
+            Prefs.clearWeight(ctx, name)
             WallpaperCache.remove(ctx, name)
         }
         if (doomed.isNotEmpty()) {
@@ -464,6 +470,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             Prefs.clearCrop(ctx, name)
             Prefs.clearWallpaperGroup(ctx, name)
             Prefs.clearExcluded(ctx, name)
+            Prefs.clearWeight(ctx, name)
             WallpaperCache.remove(ctx, name)
             if (Prefs.getLastName(ctx) == name) Prefs.clearLastName(ctx)
             wallpapers.remove(name)
@@ -1000,6 +1007,7 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
                                 onUse = { useWallpaper(it) },
                                 excludedNames = excluded,
                                 onToggleExclude = { toggleExclude(it) },
+                                weights = weights,
                                 onEdit = { cropTarget = it }
                             )
                         }
@@ -1077,10 +1085,13 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             name = name,
             aspect = size[0].toFloat() / size[1].toFloat(),
             initial = remember(name) { Prefs.getCrop(ctx, name) },
+            weight = weights[name] ?: 1,
             onDismiss = { cropTarget = null },
-            onConfirm = { crop ->
+            onConfirm = { crop, w ->
                 cropTarget = null
                 if (crop == null) Prefs.clearCrop(ctx, name) else Prefs.setCrop(ctx, name, crop)
+                Prefs.setWeight(ctx, name, w)
+                weights = Prefs.weights(ctx)
                 useWallpaper(name)
             },
         )
@@ -1144,6 +1155,29 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             dismissButton = {
                 TextButton(onClick = { pendingDeleteGroup = null }) { Text("取消") }
             }
+        )
+    }
+}
+
+/** 权重加减按钮：不用图标库里的图标，直接用「−」「+」字符，省一个依赖 */
+@Composable
+private fun WeightStep(label: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .background(
+                if (enabled) MaterialTheme.colorScheme.surfaceContainerHighest
+                else Color.Transparent
+            )
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.titleMedium,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface
+            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
         )
     }
 }
@@ -1233,8 +1267,10 @@ fun WallpaperItem(
     /** 被眼睛暂时排除，不参与自动轮换 */
     excluded: Boolean = false,
     onToggleExclude: () -> Unit = {},
-    /** 右上角铅笔：进入编辑页（裁剪 / 导出） */
+    /** 右上角铅笔：进入编辑页（裁剪 / 权重） */
     onEdit: () -> Unit = {},
+    /** 轮换权重，默认 1；非 1 时右下角显示 ×N */
+    weight: Int = 1,
 ) {
     val ctx = LocalContext.current
     // "当前使用"态需要一个无水波交互源，用来吞掉点击又不产生误导性反馈
@@ -1274,14 +1310,27 @@ fun WallpaperItem(
             )
         }
 
-        // 左上角眼睛：点一下临时排除/恢复，不影响手动「使用」
-        EyeBadge(
-            visible = !excluded,
+        // 左上角：眼睛（临时排除）+ 权重角标（非默认值才显示）
+        Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(3.dp),
-            onClick = onToggleExclude
-        )
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            EyeBadge(visible = !excluded, onClick = onToggleExclude)
+            if (weight != 1) {
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    "×$weight",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.92f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
 
         // 右上角铅笔：进入编辑页（调整裁剪 / 导出到相册）
         EditBadge(
@@ -1330,8 +1379,10 @@ fun CropDialog(
     name: String,
     aspect: Float,
     initial: RectF?,
+    /** 当前轮换权重，默认 1 */
+    weight: Int = 1,
     onDismiss: () -> Unit,
-    onConfirm: (RectF?) -> Unit
+    onConfirm: (RectF?, Int) -> Unit
 ) {
     val ctx = LocalContext.current
     val path = remember(name) { WallpaperStore.file(ctx, name).absolutePath }
@@ -1346,6 +1397,7 @@ fun CropDialog(
     var offset by remember { mutableStateOf(Offset.Zero) }
     var cleared by remember { mutableStateOf(false) }
     var inited by remember { mutableStateOf(false) }
+    var weightValue by remember(name) { mutableIntStateOf(weight.coerceIn(1, 10)) }
 
     fun coverScale(img: Bitmap, vs: IntSize): Float =
         max(vs.width.toFloat() / img.width, vs.height.toFloat() / img.height)
@@ -1414,7 +1466,7 @@ fun CropDialog(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("调整裁剪", style = MaterialTheme.typography.titleMedium)
+                Text("编辑", style = MaterialTheme.typography.titleMedium)
 
                 val screenH = LocalConfiguration.current.screenHeightDp.dp
                 BoxWithConstraints(
@@ -1487,6 +1539,34 @@ fun CropDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
+                // 轮换权重：只有随机轮换用得上，顺序轮换不受影响
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("轮换权重", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "越高越容易被随机抽到 · 顺序轮换不受影响",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    WeightStep(
+                        label = "−",
+                        enabled = weightValue > 1,
+                        onClick = { weightValue-- }
+                    )
+                    Text(
+                        "$weightValue",
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.width(30.dp)
+                    )
+                    WeightStep(
+                        label = "+",
+                        enabled = weightValue < 10,
+                        onClick = { weightValue++ }
+                    )
+                }
+
                 // 操作行：居中构图 / 取消 / 应用
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1503,7 +1583,7 @@ fun CropDialog(
                     }) { Text("居中构图") }
                     TextButton(onClick = onDismiss) { Text("取消") }
                     TextButton(onClick = {
-                        onConfirm(if (cleared) null else currentCrop())
+                        onConfirm(if (cleared) null else currentCrop(), weightValue)
                     }) { Text("应用") }
                 }
             }
