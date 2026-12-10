@@ -47,15 +47,15 @@ object WallpaperApplier {
         val all = Prefs.getWallpaperNames(context)
             .filter { WallpaperStore.file(context, it).exists() }
         val inGroup = all.filter { Prefs.wallpaperGroup(context, it) == groupId }
-        // 被"眼睛"暂时排除的不参与本轮；手动「使用」某张仍然可以直接应用
-        val pool = inGroup.filterNot { Prefs.isExcluded(context, it) }
+        // 权重 0 = 隐藏：顺序轮换和随机轮换都不会轮到它。手动「使用」仍然可以直接应用
+        val pool = inGroup.filter { Prefs.weight(context, it) > 0 }
         if (pool.isEmpty()) {
             val groupName = groups.firstOrNull { it.id == groupId }?.name ?: "当前壁纸集"
             Log.i(TAG, "group $groupId ($groupName) has no wallpaper, skip this round")
             Prefs.setLastNote(
                 context,
                 if (inGroup.isEmpty()) "「$groupName」还没有壁纸，本轮已跳过"
-                else "「$groupName」的壁纸都被排除了，本轮已跳过"
+                else "「$groupName」的壁纸权重都是 0（隐藏），本轮已跳过"
             )
             // 关键：这一轮没换成，也必须把下一次闹钟排上。
             // 否则「组被删空 / 组里的图删光」之后轮换链会永久断掉，
@@ -99,6 +99,7 @@ object WallpaperApplier {
      * 按权重抽一张。
      *
      * 权重默认 1，全为 1 时就是等概率；权重 3 的壁纸被抽中的概率是权重 1 的三倍。
+     * 权重 0 的壁纸不会进入候选池（调用方已经过滤），这里再兵 1 一下。
      * 用"累加区间"而不是把壁纸按权重重复放进候选池 —— 后者在权重很大时会白构造一个大列表。
      */
     private fun weightedPick(context: Context, candidates: List<String>): String {

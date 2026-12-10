@@ -237,43 +237,51 @@ object Prefs {
     // 用 "excl_<文件名>" 存布尔值，而不是维护一个 JSON 集合：
     // 增删都是单键操作，不会因为并发写整份集合而互相覆盖。
 
-    fun isExcluded(ctx: Context, name: String): Boolean =
-        sp(ctx).getBoolean("excl_$name", false)
-
-    fun setExcluded(ctx: Context, name: String, excluded: Boolean) {
-        sp(ctx).edit().apply {
-            if (excluded) putBoolean("excl_$name", true) else remove("excl_$name")
-        }.apply()
-    }
-
-    fun clearExcluded(ctx: Context, name: String) =
-        sp(ctx).edit().remove("excl_$name").apply()
-
     // ── 轮换权重 ──
-    // 默认 1；只有非 1 的才落盘（"w_<文件名>"），所以绝大多数壁纸不占存储。
+    // 0 = 不参与轮换（等于"隐藏"）；1 = 默认；上限 99。
+    // 只有非 1 的才落盘（"w_<文件名>"），所以绝大多数壁纸不占存储。
+
+    const val WEIGHT_MAX = 99
 
     fun weight(ctx: Context, name: String): Int =
-        sp(ctx).getInt("w_$name", 1).coerceIn(1, 10)
+        sp(ctx).getInt("w_$name", 1).coerceIn(0, WEIGHT_MAX)
 
     fun setWeight(ctx: Context, name: String, w: Int) {
-        val v = w.coerceIn(1, 10)
+        val v = w.coerceIn(0, WEIGHT_MAX)
         sp(ctx).edit().apply {
-            if (v <= 1) remove("w_$name") else putInt("w_$name", v)
+            if (v == 1) remove("w_$name") else putInt("w_$name", v)
         }.apply()
     }
 
     fun clearWeight(ctx: Context, name: String) = sp(ctx).edit().remove("w_$name").apply()
 
+    /**
+     * 把旧版本的"眼睛排除"（excl_*）迁移成权重 0（隐藏）。
+     *
+     * 之前用户用手动隐藏的图，升级后不应该突然重新出现在轮换里。
+     * 迁移完把旧 key 删掉，只跑一次；幂等，重复调用无副作用。
+     */
+    fun migrateLegacyExcludes(ctx: Context) {
+        val sp = sp(ctx)
+        val legacy = sp.all.filter { (k, v) -> k.startsWith("excl_") && v == true }.keys
+        if (legacy.isEmpty()) return
+        val edit = sp.edit()
+        legacy.forEach { k ->
+            val name = k.removePrefix("excl_")
+            edit.putInt("w_$name", 0)
+            edit.remove(k)
+        }
+        edit.apply()
+    }
+
     /** 一次性读出所有非默认权重，避免逐张查询 */
     fun weights(ctx: Context): Map<String, Int> = sp(ctx).all
         .mapNotNull { (k, v) ->
-            if (k.startsWith("w_") && v is Int) k.removePrefix("w_") to v else null
+            if (k.startsWith("w_") && v is Int) {
+                k.removePrefix("w_") to v.coerceIn(0, WEIGHT_MAX)
+            } else {
+                null
+            }
         }
         .toMap()
-
-    fun excludedNames(ctx: Context): Set<String> = sp(ctx).all
-        .filter { (k, v) -> k.startsWith("excl_") && v == true }
-        .keys
-        .map { it.removePrefix("excl_") }
-        .toSet()
 }

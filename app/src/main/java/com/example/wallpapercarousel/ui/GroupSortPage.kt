@@ -18,11 +18,13 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridItemInfo
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -148,84 +150,118 @@ fun GroupSortPage(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // ── 顶栏：平时是标题 + 选择 + 完成；多选时变成操作条 ──
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 8.dp, top = 14.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = MaterialTheme.colorScheme.onSurface
                 ) {
-                    if (selecting) {
-                        IconButton(onClick = { exitSelect() }, modifier = Modifier.size(36.dp)) {
-                            Icon(
-                                Icons.Filled.Close,
-                                contentDescription = "退出多选",
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Text(
-                            "已选 ${selected.size} 张",
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(
-                            onClick = {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 10.dp, top = 14.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (selecting) {
+                            IconButton(onClick = { exitSelect() }, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "退出多选",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "已选 ${selected.size} 张",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    "共 ${order.size} 张",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            SelectAction(
+                                text = "下载",
+                                enabled = selected.isNotEmpty()
+                            ) {
                                 val names = selected.toList()
                                 exitSelect()
                                 onSaveOriginals(names)
-                            },
-                            enabled = selected.isNotEmpty()
-                        ) { Text("下载") }
-                        TextButton(
-                            onClick = {
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            SelectAction(
+                                text = if (selected.size == order.size && order.isNotEmpty()) "取消全选" else "全选",
+                                enabled = order.isNotEmpty()
+                            ) {
                                 if (selected.size == order.size) selected.clear()
                                 else selected.addAll(order.filterNot { it in selected })
-                            },
-                            enabled = order.isNotEmpty()
-                        ) { Text(if (selected.size == order.size && order.isNotEmpty()) "取消全选" else "全选") }
-                        TextButton(
-                            onClick = { pendingDelete = true },
-                            enabled = selected.isNotEmpty()
-                        ) {
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            SelectAction(
+                                text = "删除",
+                                enabled = selected.isNotEmpty(),
+                                danger = true
+                            ) { pendingDelete = true }
+                        } else {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    group.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    if (order.isEmpty()) "整理 · 这个壁纸集还没有图片"
+                                    else "整理 · 共 ${order.size} 张 · 长按拖动排序",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Text(
-                                "删除",
-                                color = if (selected.isNotEmpty()) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                "选择",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                                    .clickable { selecting = true }
+                                    .padding(horizontal = 13.dp, vertical = 7.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "完成",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .clickable(onClick = onDismiss)
+                                    .padding(horizontal = 15.dp, vertical = 7.dp)
                             )
                         }
-                    } else {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "整理 · ${group.name}",
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                if (order.isEmpty()) "这个壁纸集还没有图片"
-                                else "长按拖动排序 · 右上角可选择下载或删除",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        TextButton(onClick = { selecting = true }) { Text("选择") }
-                        TextButton(onClick = onDismiss) { Text("完成") }
                     }
                 }
-                HorizontalDivider()
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                )
 
                 if (order.isEmpty()) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            "这个壁纸集还没有图片",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        EmptyHint(
+                            title = "这个壁纸集还没有图片",
+                            subtitle = "返回主页，点卡片上的加号添加"
                         )
                     }
                 } else {
@@ -291,9 +327,9 @@ fun GroupSortPage(
                                     }
                                 )
                             },
-                        contentPadding = PaddingValues(8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(count = order.size, key = { order[it] }) { index ->
                             val name = order[index]
@@ -336,13 +372,13 @@ fun GroupSortPage(
                                     }
                                     .padding(2.dp)
                                     .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(14.dp))
                                     .then(
                                         if (isSelected) {
                                             Modifier.border(
                                                 2.dp,
                                                 MaterialTheme.colorScheme.primary,
-                                                RoundedCornerShape(10.dp)
+                                                RoundedCornerShape(14.dp)
                                             )
                                         } else {
                                             Modifier
@@ -359,12 +395,12 @@ fun GroupSortPage(
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
-                                            .padding(4.dp)
-                                            .size(20.dp)
+                                            .padding(5.dp)
+                                            .size(22.dp)
                                             .clip(CircleShape)
                                             .background(
                                                 if (isSelected) MaterialTheme.colorScheme.primary
-                                                else Color(0x66000000)
+                                                else Color.Black.copy(alpha = 0.35f)
                                             )
                                             .border(1.5.dp, Color.White, CircleShape),
                                         contentAlignment = Alignment.Center
@@ -374,7 +410,7 @@ fun GroupSortPage(
                                                 Icons.Filled.Check,
                                                 contentDescription = "已选中",
                                                 tint = Color.White,
-                                                modifier = Modifier.size(13.dp)
+                                                modifier = Modifier.size(14.dp)
                                             )
                                         }
                                     }
@@ -406,6 +442,37 @@ fun GroupSortPage(
             }
         )
     }
+}
+
+/** 多选操作条上的小胶囊按钮：禁用时整体降透明度，仍保留位置不跳动 */
+@Composable
+private fun SelectAction(
+    text: String,
+    enabled: Boolean,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val content = when {
+        !enabled -> scheme.onSurface.copy(alpha = 0.35f)
+        danger -> scheme.error
+        else -> scheme.primary
+    }
+    val bg = when {
+        !enabled -> scheme.surfaceContainerHighest.copy(alpha = 0.45f)
+        danger -> scheme.error.copy(alpha = 0.12f)
+        else -> scheme.primary.copy(alpha = 0.12f)
+    }
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = content,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 7.dp)
+    )
 }
 
 @Composable

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#4F46E5</color>
+    <!-- 冷启动窗口底色，与 Compose 首屏渐变的顶部色一致 -->
+    <color name="window_background">#FAF9FF</color>
 </resources>

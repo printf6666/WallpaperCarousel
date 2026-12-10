@@ -16,51 +16,45 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Create
-import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -71,7 +65,6 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -80,9 +73,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke as StrokeStyle
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -90,6 +82,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
@@ -102,9 +95,15 @@ import com.example.wallpapercarousel.data.WallpaperStore
 import com.example.wallpapercarousel.logic.RotationScheduler
 import com.example.wallpapercarousel.logic.WallpaperApplier
 import com.example.wallpapercarousel.logic.WallpaperCache
+import com.example.wallpapercarousel.ui.AppBackground
+import com.example.wallpapercarousel.ui.AppTheme
+import com.example.wallpapercarousel.ui.BrandColor
 import com.example.wallpapercarousel.ui.GroupCard
 import com.example.wallpapercarousel.ui.GroupEditDialog
 import com.example.wallpapercarousel.ui.GroupSortPage
+import com.example.wallpapercarousel.ui.SectionHeader
+import com.example.wallpapercarousel.ui.StatusCard
+import com.example.wallpapercarousel.ui.StatusDot
 import com.example.wallpapercarousel.util.BitmapUtil
 import com.example.wallpapercarousel.util.GalleryExport
 import kotlinx.coroutines.Dispatchers
@@ -204,9 +203,11 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     val scope = rememberCoroutineScope()
 
     // 画板功能已移除：清掉历史版本留下的副本目录（贴图 + doc.json），别白占着空间
+    // 顺手把旧版本的"眼睛排除"迁移成权重 0，用户之前隐藏的图升级后不会突然回来
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             runCatching { java.io.File(ctx.filesDir, "drafts").deleteRecursively() }
+            runCatching { Prefs.migrateLegacyExcludes(ctx) }
         }
     }
 
@@ -231,13 +232,13 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     var sortingGroupId by remember { mutableStateOf<String?>(null) }
     // 排序页里点缩略图 → 移动到其它壁纸集
     // 轮换间隔下拉 / 后台保障详情弹窗
-    var intervalMenu by remember { mutableStateOf(false) }
     var showPermissionSheet by remember { mutableStateOf(false) }
 
-    // 被眼睛暂时排除、不参与自动轮换的壁纸
-    var excluded by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 被暂时排除（权重 0 = 隐藏）的壁纸：不参与自动轮换
     // 非默认的轮换权重（默认 1，只有改过的才在这里）
     var weights by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    // 正在调权重的那张壁纸（null = 未打开）
+    var weightTarget by remember { mutableStateOf<String?>(null) }
     // 壁纸 → 所属壁纸集 的索引，在 refresh / 排序落库时重建。
     // 以前是在渲染时对每个集遍历一次全部壁纸并逐张查 SharedPreferences，
     // 壁纸一多（几十张 × 几个集）每帧几百次查询，滑动就掉帧。
@@ -344,7 +345,6 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         lastApplied = Prefs.getLastApplied(ctx)
         lastNote = Prefs.getLastNote(ctx)
         currentName = Prefs.getLastName(ctx)
-        excluded = Prefs.excludedNames(ctx)
         weights = Prefs.weights(ctx)
         refreshPermissions()
     }
@@ -416,7 +416,6 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             WallpaperStore.remove(ctx, name)
             Prefs.clearCrop(ctx, name)
             Prefs.clearWallpaperGroup(ctx, name)
-            Prefs.clearExcluded(ctx, name)
             Prefs.clearWeight(ctx, name)
             WallpaperCache.remove(ctx, name)
         }
@@ -456,10 +455,12 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         itemsByGroup = wallpapers.groupBy { Prefs.wallpaperGroup(ctx, it) }
     }
 
-    /** 眼睛：临时把这张排除出轮换（或恢复）。只影响自动轮换，手动「使用」仍然可以 */
-    fun toggleExclude(name: String) {
-        Prefs.setExcluded(ctx, name, name !in excluded)
-        excluded = Prefs.excludedNames(ctx)
+    /** 改轮换权重：0 = 隐藏（不参与轮换），1 = 默认，上限 99 */
+    fun setWeight(name: String, w: Int) {
+        Prefs.setWeight(ctx, name, w)
+        weights = Prefs.weights(ctx)
+        // 权重会改变轮换的候选池，重新排一次闹钟让倒计时与实际情况一致
+        if (settings.enabled) RotationScheduler.scheduleNext(ctx)
     }
 
     /** 批量删除：文件、裁剪、归属、成品图缓存、上次应用记录一起清掉 */
@@ -469,7 +470,6 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             WallpaperStore.remove(ctx, name)
             Prefs.clearCrop(ctx, name)
             Prefs.clearWallpaperGroup(ctx, name)
-            Prefs.clearExcluded(ctx, name)
             Prefs.clearWeight(ctx, name)
             WallpaperCache.remove(ctx, name)
             if (Prefs.getLastName(ctx) == name) Prefs.clearLastName(ctx)
@@ -575,14 +575,14 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             refresh()
             val gid = Prefs.currentGroupId(ctx)
             val groupEmpty = wallpapers.none { Prefs.wallpaperGroup(ctx, it) == gid }
-            // 组里有图但全被眼睛排除了，和"组是空的"要给出不同提示
-            val allExcluded = !groupEmpty && wallpapers.none {
-                Prefs.wallpaperGroup(ctx, it) == gid && it !in excluded
+            // 组里有图但权重都是 0（隐藏）时，和"组是空的"要给出不同提示
+            val allHidden = !groupEmpty && wallpapers.none {
+                Prefs.wallpaperGroup(ctx, it) == gid && Prefs.weight(ctx, it) > 0
             }
             val msg = when {
                 ok -> "已更换壁纸"
                 groupEmpty -> "当前壁纸集还没有壁纸"
-                allExcluded -> "当前壁纸集的壁纸都被排除了"
+                allHidden -> "当前壁纸集的壁纸权重都是 0（隐藏）"
                 wallpapers.isEmpty() -> "没有可用壁纸"
                 else -> "更换失败，请稍后重试"
             }
@@ -705,328 +705,245 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
         )
     }
 
-    val presets = remember {
-        listOf(
-            "1分钟" to 1, "5分钟" to 5, "15分钟" to 15, "30分钟" to 30,
-            "1小时" to 60, "3小时" to 180, "6小时" to 360, "12小时" to 720, "1天" to 1440
-        )
-    }
+    // 当前应用中的壁纸集：状态卡要显示它的名字和张数
+    val activeGroup = groups.firstOrNull { it.id == currentGroupId }
+    val activeGroupCount = itemsByGroup[currentGroupId]?.size ?: 0
+    val backgroundOk = (Build.VERSION.SDK_INT < 31 || canExact) && ignoringBattery
+    val missingSetup = buildList {
+        if (Build.VERSION.SDK_INT >= 31 && !canExact) add("精确闹钟")
+        if (!ignoringBattery) add("电池白名单")
+    }.joinToString(" · ")
 
-    Scaffold(
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(pageScroll)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // ── 运行状态（紧凑：设置项收进下拉/弹窗，把首屏留给壁纸）──
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "自动轮换",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        // 立即换一张：从整行大按钮缩成一个小图标
-                        IconButton(
-                            onClick = { rotateNow() },
-                            enabled = wallpapers.isNotEmpty(),
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                Icons.Filled.Refresh,
-                                contentDescription = "立即换一张",
-                                modifier = Modifier.size(18.dp),
-                                tint = if (wallpapers.isNotEmpty()) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                                }
-                            )
+    AppBackground {
+        // 背景透明（由 AppBackground 负责渐变），但必须显式给内容色：
+        // contentColorFor(Transparent) 是 Unspecified，会把 LocalContentColor 退回纯黑，
+        // 深色模式下所有没自己写颜色的文字（比如「我的壁纸」）都会变成黑字压深底。
+        Scaffold(
+            containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .verticalScroll(pageScroll)
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // ── 运行状态：用当前壁纸做背景的主视觉卡 ──
+                StatusCard(
+                    enabled = settings.enabled,
+                    intervalMinutes = settings.intervalMinutes,
+                    nextAt = nextAt,
+                    lastNote = lastNote,
+                    currentName = currentName,
+                    groupName = activeGroup?.name,
+                    itemCount = activeGroupCount,
+                    onToggle = { on ->
+                        if (on && wallpapers.isEmpty()) {
+                            Toast.makeText(ctx, "请先添加壁纸", Toast.LENGTH_SHORT).show()
+                        } else {
+                            update(settings.copy(enabled = on))
                         }
-                        Switch(
-                            checked = settings.enabled,
-                            onCheckedChange = { on ->
-                                if (on && wallpapers.isEmpty()) {
-                                    Toast.makeText(ctx, "请先添加壁纸", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    update(settings.copy(enabled = on))
-                                }
-                            }
-                        )
-                    }
+                    },
+                    onRotateNow = { rotateNow() },
+                    onPickInterval = { update(settings.copy(intervalMinutes = it)) }
+                )
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            when {
-                                !settings.enabled -> "已停用"
-                                wallpapers.isEmpty() -> "已暂停 · 还没有壁纸"
-                                nextAt > 0 -> "运行中 · 下次 ${nextTimeText(nextAt)}"
-                                else -> "运行中"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        // 轮换间隔：点开才展开，不再用 9 个 chip 铺满两三行
-                        Box {
+                // ── 后台运行保障：一行状态，点开看细节 ──
+                PermissionBanner(
+                    ok = backgroundOk,
+                    detail = if (backgroundOk) "重启后会自动恢复轮换" else "$missingSetup 未设置",
+                    onClick = { showPermissionSheet = true }
+                )
+
+                // ── 我的壁纸：每个壁纸集一张卡片，缩略图自由横滑；长按卡片可拖动调整顺序 ──
+                Spacer(Modifier.height(2.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    SectionHeader(
+                        title = "我的壁纸",
+                        count = wallpapers.size,
+                        trailing = {
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .clickable { intervalMenu = true }
-                                    .padding(start = 8.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                                    .clickable { addGroup() }
+                                    .padding(start = 9.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                Icon(
+                                    Icons.Filled.Add,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
                                 Text(
-                                    "每 " + (
-                                        presets.firstOrNull { it.second == settings.intervalMinutes }?.first
-                                            ?: "${settings.intervalMinutes}分钟"
-                                        ),
-                                    style = MaterialTheme.typography.labelLarge,
+                                    "新建壁纸集",
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
+                            }
+                        }
+                    )
+                }
+
+                if (wallpapers.isEmpty()) {
+                    // 首次使用的引导：比起几张空卡片，直接告诉用户下一步做什么
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 22.dp, vertical = 26.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Icon(
-                                    Icons.Filled.KeyboardArrowDown,
+                                    Icons.Filled.Add,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = MaterialTheme.colorScheme.primary
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(26.dp)
                                 )
                             }
-                            DropdownMenu(
-                                expanded = intervalMenu,
-                                onDismissRequest = { intervalMenu = false }
-                            ) {
-                                presets.forEach { (label, minutes) ->
-                                    DropdownMenuItem(
-                                        text = { Text(label) },
-                                        trailingIcon = {
-                                            if (settings.intervalMinutes == minutes) {
-                                                Icon(
-                                                    Icons.Filled.Check,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
+                            Text(
+                                "还没有壁纸",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                "选几张图加进来，桌面就会按间隔自动轮换",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Button(
+                                onClick = {
+                                    val g = groups.firstOrNull { it.id == currentGroupId }
+                                        ?: groups.firstOrNull()
+                                    if (g != null) addToGroup(g)
+                                },
+                                shape = RoundedCornerShape(50)
+                            ) { Text("添加壁纸") }
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onGloballyPositioned { groupsColumnTop = it.positionInRoot().y }
+                            .pointerInput(Unit) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { pos ->
+                                        val hit = displayGroups.firstOrNull { g ->
+                                            groupBounds[g.id]?.contains(pos) == true
+                                        }
+                                        if (hit != null) {
+                                            draggingGroupId = hit.id
+                                            groupDragOffset = 0f
+                                            dragPointerY = groupsColumnTop + pos.y
+                                        }
+                                    },
+                                    onDrag = { change, delta ->
+                                        val id = draggingGroupId
+                                            ?: return@detectDragGesturesAfterLongPress
+                                        change.consume()
+                                        groupDragOffset += delta.y
+                                        dragPointerY = groupsColumnTop + change.position.y
+
+                                        val fromRect = groupBounds[id]
+                                            ?: return@detectDragGesturesAfterLongPress
+                                        // 被拖卡片当前的视觉中心落在哪张卡片上，就换到它的位置
+                                        val centerY = fromRect.center.y + groupDragOffset
+                                        val target = displayGroups.firstOrNull { g ->
+                                            g.id != id && groupBounds[g.id]?.let { r ->
+                                                centerY >= r.top && centerY <= r.bottom
+                                            } == true
+                                        } ?: return@detectDragGesturesAfterLongPress
+
+                                        val from = displayGroups.indexOfFirst { it.id == id }
+                                        val to = displayGroups.indexOfFirst { it.id == target.id }
+                                        val toTop = groupBounds[target.id]?.top
+                                        if (from < 0 || to < 0 || from == to || toTop == null) {
+                                            return@detectDragGesturesAfterLongPress
+                                        }
+                                        val moved = displayGroups[from]
+                                        displayGroups.removeAt(from)
+                                        displayGroups.add(to, moved)
+                                        // 槽位从 fromRect 换到 target 的位置，补偿差值让被拖卡片继续跟手
+                                        groupDragOffset += fromRect.top - toTop
+                                    },
+                                    onDragEnd = { commitGroupOrder() },
+                                    onDragCancel = { commitGroupOrder() }
+                                )
+                            },
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        displayGroups.forEach { g ->
+                            key(g.id) {
+                                val dragging = draggingGroupId == g.id
+                                val items = itemsByGroup[g.id].orEmpty()
+                                // 外面这层只负责测量槽位位置：里面那层做拖拽位移，测量结果不受影响
+                                Box(
+                                    modifier = Modifier
+                                        .zIndex(if (dragging) 1f else 0f)
+                                        .onGloballyPositioned {
+                                            groupBounds[g.id] = it.boundsInParent()
+                                        }
+                                ) {
+                                    GroupCard(
+                                        group = g,
+                                        items = items,
+                                        isActive = g.id == currentGroupId,
+                                        currentName = currentName,
+                                        modifier = Modifier.graphicsLayer {
+                                            if (dragging) {
+                                                translationY = groupDragOffset
+                                                scaleX = 1.02f
+                                                scaleY = 1.02f
                                             }
                                         },
-                                        onClick = {
-                                            intervalMenu = false
-                                            update(settings.copy(intervalMinutes = minutes))
-                                        }
+                                        onApply = { applyGroup(g) },
+                                        onAdd = { addToGroup(g) },
+                                        onAddHere = { addToGroup(g) },
+                                        onSort = { sortingGroupId = g.id },
+                                        onSettings = { editingGroup = g },
+                                        onUse = { useWallpaper(it) },
+                                        weights = weights,
+                                        onWeight = { weightTarget = it },
+                                        onEdit = { cropTarget = it }
                                     )
                                 }
                             }
                         }
                     }
-
-                    // 只在"上一轮没正常换成"时出现，成功换图后自动消失
-                    if (lastNote.isNotEmpty()) {
-                        Text(
-                            lastNote,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(top = 2.dp)
-                        )
-                    }
                 }
-            }
 
-            // ── 后台运行保障：压成一行状态，点开才看细节 ──
-            val backgroundOk = (Build.VERSION.SDK_INT < 31 || canExact) && ignoringBattery
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { showPermissionSheet = true }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (backgroundOk) Color(0xFF43A047) else Color(0xFFFB8C00))
-                    )
-                    Spacer(Modifier.width(9.dp))
+                Spacer(Modifier.height(4.dp))
+                if (versionName.isNotEmpty()) {
                     Text(
-                        if (backgroundOk) "后台运行已优化" else "后台运行还有待设置项",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(
-                        Icons.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        "壁纸轮播 · v$versionName",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
+
+                Spacer(Modifier.height(28.dp))
             }
-
-            // ── 我的壁纸：每个壁纸集一张卡片，缩略图自由横滑；长按卡片可拖动调整壁纸集顺序 ──
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "我的壁纸（${wallpapers.size}）",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(onClick = { addGroup() }) { Text("新建壁纸集") }
-            }
-            // 一行放得下：用 labelSmall（11sp）比正文小一号，避免被系统字体缩放挤成两行
-            // 只有一个壁纸集时没有"排序"可言，提示里就不带长按排序那一段
-            Text(
-                if (displayGroups.size > 1) {
-                    "长按壁纸集可排序 · 壁纸集可左右滑动 · 铅笔进编辑"
-                } else {
-                    "壁纸集可左右滑动 · 铅笔进编辑"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            if (wallpapers.isEmpty()) {
-                // 首次使用的引导：比起几张空卡片，直接告诉用户下一步做什么
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            "还没有壁纸",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "选几张图加进来，桌面就会按间隔自动轮换",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        Button(onClick = {
-                            val g = groups.firstOrNull { it.id == currentGroupId }
-                                ?: groups.firstOrNull()
-                            if (g != null) addToGroup(g)
-                        }) { Text("添加壁纸") }
-                    }
-                }
-            } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onGloballyPositioned { groupsColumnTop = it.positionInRoot().y }
-                    .pointerInput(Unit) {
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = { pos ->
-                                val hit = displayGroups.firstOrNull { g ->
-                                    groupBounds[g.id]?.contains(pos) == true
-                                }
-                                if (hit != null) {
-                                    draggingGroupId = hit.id
-                                    groupDragOffset = 0f
-                                    dragPointerY = groupsColumnTop + pos.y
-                                }
-                            },
-                            onDrag = { change, delta ->
-                                val id = draggingGroupId
-                                    ?: return@detectDragGesturesAfterLongPress
-                                change.consume()
-                                groupDragOffset += delta.y
-                                dragPointerY = groupsColumnTop + change.position.y
-
-                                val fromRect = groupBounds[id]
-                                    ?: return@detectDragGesturesAfterLongPress
-                                // 被拖卡片当前的视觉中心落在哪张卡片上，就换到它的位置
-                                val centerY = fromRect.center.y + groupDragOffset
-                                val target = displayGroups.firstOrNull { g ->
-                                    g.id != id && groupBounds[g.id]?.let { r ->
-                                        centerY >= r.top && centerY <= r.bottom
-                                    } == true
-                                } ?: return@detectDragGesturesAfterLongPress
-
-                                val from = displayGroups.indexOfFirst { it.id == id }
-                                val to = displayGroups.indexOfFirst { it.id == target.id }
-                                val toTop = groupBounds[target.id]?.top
-                                if (from < 0 || to < 0 || from == to || toTop == null) {
-                                    return@detectDragGesturesAfterLongPress
-                                }
-                                val moved = displayGroups[from]
-                                displayGroups.removeAt(from)
-                                displayGroups.add(to, moved)
-                                // 槽位从 fromRect 换到 target 的位置，补偿差值让被拖卡片继续跟手
-                                groupDragOffset += fromRect.top - toTop
-                            },
-                            onDragEnd = { commitGroupOrder() },
-                            onDragCancel = { commitGroupOrder() }
-                        )
-                    },
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                displayGroups.forEach { g ->
-                    key(g.id) {
-                        val dragging = draggingGroupId == g.id
-                        val items = itemsByGroup[g.id].orEmpty()
-                        // 外面这层只负责测量槽位位置：里面那层做拖拽位移，测量结果不受影响
-                        Box(
-                            modifier = Modifier
-                                .zIndex(if (dragging) 1f else 0f)
-                                .onGloballyPositioned { groupBounds[g.id] = it.boundsInParent() }
-                        ) {
-                            GroupCard(
-                                group = g,
-                                items = items,
-                                isActive = g.id == currentGroupId,
-                                currentName = currentName,
-                                modifier = Modifier.graphicsLayer {
-                                    if (dragging) {
-                                        translationY = groupDragOffset
-                                        scaleX = 1.02f
-                                        scaleY = 1.02f
-                                    }
-                                },
-                                onApply = { applyGroup(g) },
-                                onAdd = { addToGroup(g) },
-                                onAddHere = { addToGroup(g) },
-                                onSort = { sortingGroupId = g.id },
-                                onSettings = { editingGroup = g },
-                                onUse = { useWallpaper(it) },
-                                excludedNames = excluded,
-                                onToggleExclude = { toggleExclude(it) },
-                                weights = weights,
-                                onEdit = { cropTarget = it }
-                            )
-                        }
-                    }
-                }
-            }
-            }
-
-            if (versionName.isNotEmpty()) {
-                Text(
-                    "v$versionName",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            Spacer(Modifier.height(24.dp))
         }
     }
 
@@ -1034,39 +951,35 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
     if (showPermissionSheet) {
         AlertDialog(
             onDismissRequest = { showPermissionSheet = false },
+            shape = RoundedCornerShape(28.dp),
             title = { Text("后台运行保障") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            when {
-                                Build.VERSION.SDK_INT < 31 -> "精确闹钟：系统无需额外授权"
-                                canExact -> "精确闹钟：已授权"
-                                else -> "精确闹钟：未授权，换壁纸可能不准时"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (Build.VERSION.SDK_INT >= 31 && !canExact) {
-                            TextButton(onClick = { requestExactAlarm() }) { Text("去授权") }
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            if (ignoringBattery) "电池优化：已加入白名单"
-                            else "电池优化：未加入，后台可能被系统清理",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (!ignoringBattery) {
-                            TextButton(onClick = { requestIgnoreBatteryOpt() }) { Text("去设置") }
-                        }
-                    }
+                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    PermissionRow(
+                        ok = Build.VERSION.SDK_INT < 31 || canExact,
+                        title = "精确闹钟",
+                        detail = when {
+                            Build.VERSION.SDK_INT < 31 -> "系统无需额外授权"
+                            canExact -> "已授权，间隔更准时"
+                            else -> "未授权，换壁纸可能不准时"
+                        },
+                        actionLabel = if (Build.VERSION.SDK_INT >= 31 && !canExact) "去授权" else null,
+                        onAction = { requestExactAlarm() }
+                    )
+                    PermissionRow(
+                        ok = ignoringBattery,
+                        title = "电池优化",
+                        detail = if (ignoringBattery) "已加入白名单，后台不易被杀"
+                        else "未加入，后台可能被系统清理",
+                        actionLabel = if (!ignoringBattery) "去设置" else null,
+                        onAction = { requestIgnoreBatteryOpt() }
+                    )
+                    Spacer(Modifier.height(2.dp))
                     Text(
-                        "1. 系统设置 → 应用管理 → 壁纸轮播 → 允许自启动 / 后台活动\n" +
-                            "2. 系统设置 → 电池 → 本应用 → 关闭省电限制 / 允许后台运行\n" +
-                            "3. 最近任务界面锁定本应用，避免被一键清理\n" +
-                            "4. 不同品牌菜单名称不同，以系统实际显示为准",
+                        "另外建议手动确认：\n" +
+                            "1. 系统设置 → 应用管理 → 壁纸轮播 → 允许自启动 / 后台活动\n" +
+                            "2. 最近任务界面锁定本应用，避免被一键清理\n" +
+                            "3. 不同品牌菜单名称不同，以系统实际显示为准",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1085,15 +998,25 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
             name = name,
             aspect = size[0].toFloat() / size[1].toFloat(),
             initial = remember(name) { Prefs.getCrop(ctx, name) },
-            weight = weights[name] ?: 1,
             onDismiss = { cropTarget = null },
-            onConfirm = { crop, w ->
+            onConfirm = { crop ->
                 cropTarget = null
                 if (crop == null) Prefs.clearCrop(ctx, name) else Prefs.setCrop(ctx, name, crop)
-                Prefs.setWeight(ctx, name, w)
-                weights = Prefs.weights(ctx)
                 useWallpaper(name)
             },
+        )
+    }
+
+    // ── 编辑权重（等价于原来的"眼睛"，但可控制随机轮换的概率） ──
+    weightTarget?.let { name ->
+        WeightDialog(
+            name = name,
+            initial = weights[name] ?: 1,
+            onDismiss = { weightTarget = null },
+            onConfirm = { w ->
+                weightTarget = null
+                setWeight(name, w)
+            }
         )
     }
 
@@ -1162,79 +1085,259 @@ fun AppScreen(sharedUris: MutableStateFlow<List<Uri>>) {
 /** 权重加减按钮：不用图标库里的图标，直接用「−」「+」字符，省一个依赖 */
 @Composable
 private fun WeightStep(label: String, enabled: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
     Box(
         modifier = Modifier
-            .size(30.dp)
+            .size(38.dp)
             .clip(CircleShape)
-            .background(
-                if (enabled) MaterialTheme.colorScheme.surfaceContainerHighest
-                else Color.Transparent
-            )
+            .background(if (enabled) scheme.primary.copy(alpha = 0.12f) else Color.Transparent)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Text(
             label,
-            style = MaterialTheme.typography.titleMedium,
-            color = if (enabled) MaterialTheme.colorScheme.onSurface
-            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+            style = MaterialTheme.typography.titleLarge,
+            color = if (enabled) scheme.primary else scheme.onSurface.copy(alpha = 0.25f)
         )
     }
 }
 
 /**
- * 下次更换时间的口语化写法：今天 / 明天 / 具体日期。
- * 比 "12-02 11:45" 更符合"我还剩多久"的直觉。
+ * 权重编辑弹窗：0 = 隐藏（不参与轮换），1 = 默认，上限 99。
+ *
+ * 直接用数字键盘输入（不用一格一格点），底下再给几个常用的快捷值：
+ * 顺手改成 0 就能“藏起来”，跟以前的眼睛一样快。
  */
-private fun nextTimeText(ts: Long): String {
-    val now = Calendar.getInstance()
-    val target = Calendar.getInstance().apply { timeInMillis = ts }
-    val hm = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ts))
-    return when {
-        now.get(Calendar.YEAR) != target.get(Calendar.YEAR) ->
-            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(ts))
-        now.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR) -> "今天 $hm"
-        now.get(Calendar.DAY_OF_YEAR) + 1 == target.get(Calendar.DAY_OF_YEAR) -> "明天 $hm"
-        else -> SimpleDateFormat("M月d日 HH:mm", Locale.getDefault()).format(Date(ts))
+@Composable
+private fun WeightDialog(
+    name: String,
+    initial: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    var text by remember(name) { mutableStateOf(initial.toString()) }
+    val value = text.toIntOrNull()?.coerceIn(0, Prefs.WEIGHT_MAX) ?: initial
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = scheme.surfaceContainerHigh,
+            contentColor = scheme.onSurface
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("轮换权重", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "0 = 隐藏，不参与轮换（顺序、随机都不播）；数字越大，随机轮换越容易抽到。上限 ${Prefs.WEIGHT_MAX}。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    WeightStep(label = "−", enabled = value > 0) { text = (value - 1).toString() }
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { input ->
+                            // 只收数字，最多两位；空串时保留（允许删除重输）
+                            val digits = input.filter { it.isDigit() }.take(2)
+                            text = digits
+                        },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.titleMedium.copy(textAlign = TextAlign.Center),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.width(92.dp)
+                    )
+                    WeightStep(label = "+", enabled = value < Prefs.WEIGHT_MAX) {
+                        text = (value + 1).toString()
+                    }
+                }
+
+                // 常用值快捷选：均分宽度，窄屏也不会挤出去
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0, 1, 2, 3, 5, 10).forEach { q ->
+                        val on = value == q
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (on) scheme.primary else scheme.surfaceContainerHighest
+                                )
+                                .clickable { text = q.toString() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (q == 0) "隐藏" else "×$q",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (on) scheme.onPrimary else scheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) { Text("取消") }
+                    Spacer(Modifier.width(6.dp))
+                    Button(
+                        onClick = { onConfirm(value) },
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
+                    ) { Text("保存") }
+                }
+            }
+        }
     }
 }
 
+/**
+ * 后台保障提示条。
+ *
+ * 状态色（绿 / 琥珀）只用在图标底和描边上，正文仍然是主题色，
+ * 这样既"能扫到"，又不会让整块区域看起来像个错误警告。
+ */
 @Composable
-private fun EyeBadge(visible: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val tint = if (visible) Color.White else Color(0xFFFFC107)
-    Box(
-        modifier = modifier
-            .size(24.dp)
-            .clip(CircleShape)
-            .background(Color(0x66000000))
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
+private fun PermissionBanner(ok: Boolean, detail: String, onClick: () -> Unit) {
+    val accent = if (ok) BrandColor.Green else BrandColor.Amber
+    val shape = RoundedCornerShape(18.dp)
+    Surface(
+        shape = shape,
+        color = accent.copy(alpha = 0.09f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.26f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(onClick = onClick)
     ) {
-        Canvas(Modifier.size(14.dp)) {
-            val w = size.width
-            val h = size.height
-            val cx = w / 2f
-            val cy = h / 2f
-            val sw = 1.4.dp.toPx()
-            // 橄榄形的眼轮廓：上下两条二次贝塞尔
-            val eye = Path().apply {
-                moveTo(0.5f, cy)
-                quadraticBezierTo(cx, 0.5f, w - 0.5f, cy)
-                quadraticBezierTo(cx, h - 0.5f, 0.5f, cy)
-                close()
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.Info,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(15.dp)
+                )
             }
-            drawPath(eye, tint, style = StrokeStyle(sw))
-            drawCircle(tint, radius = h * 0.16f, center = Offset(cx, cy))
-            if (!visible) {
-                drawLine(
-                    tint,
-                    Offset(w * 0.12f, h * 0.88f),
-                    Offset(w * 0.88f, h * 0.12f),
-                    sw,
-                    StrokeCap.Round
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    if (ok) "后台运行已优化" else "后台运行还有待设置项",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                Icons.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                modifier = Modifier.size(17.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+            )
+        }
+    }
+}
+
+/** 权限详情里的一行：状态点 + 名称/说明 + 可选的跳转胶囊 */
+@Composable
+private fun PermissionRow(
+    ok: Boolean,
+    title: String,
+    detail: String,
+    actionLabel: String?,
+    onAction: () -> Unit,
+) {
+    val accent = if (ok) BrandColor.Green else BrandColor.Amber
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = accent.copy(alpha = 0.08f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StatusDot(accent, 8.dp)
+            Spacer(Modifier.width(9.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.labelLarge)
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (actionLabel != null) {
+                Text(
+                    actionLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.primary)
+                        .clickable(onClick = onAction)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
         }
+    }
+}
+
+/**
+ * 缩略图左上角的**权重**角标（取代原来的眼睛图标）。
+ *
+ * 点一下弹窗改权重：0 = 隐藏（不参与轮换），1 = 默认，上限 99。
+ * 深色玻璃底 + 白字，压在任何封面上都看得清（浅色底用半透明白字会模糊）。
+ */
+@Composable
+private fun WeightBadge(weight: Int, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val hidden = weight <= 0
+    Box(
+        modifier = modifier
+            .height(22.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color.Black.copy(alpha = 0.55f))
+            .border(1.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = if (hidden) "隐藏" else "×$weight",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (hidden) BrandColor.Amber else Color.White,
+            maxLines = 1
+        )
     }
 }
 
@@ -1243,9 +1346,10 @@ private fun EyeBadge(visible: Boolean, modifier: Modifier = Modifier, onClick: (
 private fun EditBadge(modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
         modifier = modifier
-            .size(24.dp)
+            .size(26.dp)
             .clip(CircleShape)
-            .background(Color(0x66000000))
+            .background(Color.Black.copy(alpha = 0.38f))
+            .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -1258,27 +1362,37 @@ private fun EditBadge(modifier: Modifier = Modifier, onClick: () -> Unit) {
     }
 }
 
+/**
+ * 单张壁纸缩略图。
+ *
+ * 一格里塞了四件事，但都放在边上，互不遮挡画面主体：
+ * 左上权重角标（点开改权重，0 = 隐藏）、右上铅笔（裁剪）、底部胶囊（立即使用）。
+ * 当前正在用的那张描一圈品牌色，不用读文字也能认出来。
+ */
 @Composable
 fun WallpaperItem(
     name: String,
     modifier: Modifier = Modifier,
     onUse: () -> Unit,
     isCurrent: Boolean,
-    /** 被眼睛暂时排除，不参与自动轮换 */
-    excluded: Boolean = false,
-    onToggleExclude: () -> Unit = {},
-    /** 右上角铅笔：进入编辑页（裁剪 / 权重） */
+    /** 右上角铅笔：进入裁剪页 */
     onEdit: () -> Unit = {},
-    /** 轮换权重，默认 1；非 1 时右下角显示 ×N */
+    /** 轮换权重：0 = 隐藏（不参与轮换），1 = 默认，上限 99 */
     weight: Int = 1,
+    /** 点左上角权重角标：改权重 */
+    onWeight: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     // "当前使用"态需要一个无水波交互源，用来吞掉点击又不产生误导性反馈
     val noRipple = remember { MutableInteractionSource() }
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(16.dp)
+
     Box(
         modifier = modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(shape)
+            .background(scheme.surfaceContainerHighest)
             // 缩略图本身不响应点击：编辑只走右上角铅笔，避免滑动时误触进编辑页
     ) {
         val thumbFile = remember(name) { WallpaperStore.file(ctx, name) }
@@ -1298,68 +1412,52 @@ fun WallpaperItem(
                 contentDescription = name,
                 modifier = Modifier
                     .fillMaxSize()
-                    // 被排除的压暗，一眼能看出它不参与轮换
-                    .graphicsLayer { alpha = if (excluded) 0.42f else 1f },
+                    // 权重 0（隐藏）的压暗，一眼能看出它不参与轮换
+                    .graphicsLayer { alpha = if (weight <= 0) 0.35f else 1f },
                 contentScale = ContentScale.Crop
             )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-            )
         }
 
-        // 左上角：眼睛（临时排除）+ 权重角标（非默认值才显示）
-        Row(
+        // 底部渐隐：底部胶囊按钮在浅色图上也能看清
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(54.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.50f))
+                    )
+                )
+        )
+
+        // 左上角：权重角标（点开改权重；0 = 隐藏）
+        WeightBadge(
+            weight = weight,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(3.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            EyeBadge(visible = !excluded, onClick = onToggleExclude)
-            if (weight != 1) {
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    "×$weight",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.92f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
-        }
+                .padding(4.dp),
+            onClick = onWeight
+        )
 
-        // 右上角铅笔：进入编辑页（调整裁剪 / 导出到相册）
+        // 右上角铅笔：进入裁剪页
         EditBadge(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(3.dp),
+                .padding(4.dp),
             onClick = onEdit
         )
 
-        // 一键使用：半透明胶囊按钮，固定贴在缩略图下方居中。
-        // 已经是当前壁纸时显示"当前使用"，并禁用点击。
-        Text(
-            text = if (isCurrent) "当前使用" else "使用",
-            color = if (isCurrent) {
-                MaterialTheme.colorScheme.onPrimary
-            } else {
-                Color.White
-            },
-            style = MaterialTheme.typography.labelSmall,
+        // 一键使用：玻璃胶囊，贴在缩略图底部居中；已是当前壁纸时显示"当前壁纸"
+        // 未使用时也压深色玻璃底：白字落在浅色封面上才不会糊成一片
+        Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 6.dp)
+                .padding(bottom = 8.dp)
                 .clip(RoundedCornerShape(50))
                 .background(
-                    if (isCurrent) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)
-                    } else {
-                        Color(0x59000000)
-                    }
+                    if (isCurrent) scheme.primary
+                    else Color.Black.copy(alpha = 0.45f)
                 )
                 .then(
                     if (isCurrent) {
@@ -1369,8 +1467,44 @@ fun WallpaperItem(
                         Modifier.clickable(onClick = onUse)
                     }
                 )
-                .padding(horizontal = 10.dp, vertical = 3.dp)
-        )
+                .padding(start = 8.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (!isCurrent) {
+                Icon(
+                    Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(12.dp)
+                )
+                Spacer(Modifier.width(2.dp))
+            }
+            Text(
+                if (isCurrent) "当前壁纸" else "使用",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isCurrent) scheme.onPrimary else Color.White
+            )
+        }
+
+        // 当前壁纸：在裁剪区内侧画一圈品牌色，圆角对齐，不会被 clip 切掉一半
+        if (isCurrent) {
+            Canvas(Modifier.fillMaxSize()) {
+                val inset = 1.5.dp.toPx()
+                drawRoundRect(
+                    color = scheme.primary,
+                    topLeft = Offset(inset, inset),
+                    size = androidx.compose.ui.geometry.Size(
+                        size.width - inset * 2,
+                        size.height - inset * 2
+                    ),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(
+                        15.dp.toPx(),
+                        15.dp.toPx()
+                    ),
+                    style = StrokeStyle(2.dp.toPx())
+                )
+            }
+        }
     }
 }
 
@@ -1379,10 +1513,8 @@ fun CropDialog(
     name: String,
     aspect: Float,
     initial: RectF?,
-    /** 当前轮换权重，默认 1 */
-    weight: Int = 1,
     onDismiss: () -> Unit,
-    onConfirm: (RectF?, Int) -> Unit
+    onConfirm: (RectF?) -> Unit
 ) {
     val ctx = LocalContext.current
     val path = remember(name) { WallpaperStore.file(ctx, name).absolutePath }
@@ -1397,7 +1529,6 @@ fun CropDialog(
     var offset by remember { mutableStateOf(Offset.Zero) }
     var cleared by remember { mutableStateOf(false) }
     var inited by remember { mutableStateOf(false) }
-    var weightValue by remember(name) { mutableIntStateOf(weight.coerceIn(1, 10)) }
 
     fun coverScale(img: Bitmap, vs: IntSize): Float =
         max(vs.width.toFloat() / img.width, vs.height.toFloat() / img.height)
@@ -1461,12 +1592,24 @@ fun CropDialog(
     }
 
     Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("编辑", style = MaterialTheme.typography.titleMedium)
+                Column {
+                    Text("编辑壁纸", style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        "调整裁剪位置",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 val screenH = LocalConfiguration.current.screenHeightDp.dp
                 BoxWithConstraints(
@@ -1480,7 +1623,8 @@ fun CropDialog(
                     modifier = Modifier
                         .width(previewW)
                         .height(previewW / aspect)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(14.dp))
                         .background(Color.Black)
                         .onSizeChanged { viewSize = it }
                         .pointerInput(bmp, viewSize) {
@@ -1535,42 +1679,14 @@ fun CropDialog(
 
                 Text(
                     "双指捏合缩放，拖动调整位置；框内即最终效果",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-
-                // 轮换权重：只有随机轮换用得上，顺序轮换不受影响
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("轮换权重", style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            "越高越容易被随机抽到 · 顺序轮换不受影响",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    WeightStep(
-                        label = "−",
-                        enabled = weightValue > 1,
-                        onClick = { weightValue-- }
-                    )
-                    Text(
-                        "$weightValue",
-                        style = MaterialTheme.typography.titleMedium,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.width(30.dp)
-                    )
-                    WeightStep(
-                        label = "+",
-                        enabled = weightValue < 10,
-                        onClick = { weightValue++ }
-                    )
-                }
 
                 // 操作行：居中构图 / 取消 / 应用
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(onClick = {
                         // 一键回正：缩放回到 1×、位置归中，并清除已保存的裁剪（确认时生效）
@@ -1581,10 +1697,14 @@ fun CropDialog(
                         }
                         cleared = true
                     }) { Text("居中构图") }
+                    Spacer(Modifier.weight(1f))
                     TextButton(onClick = onDismiss) { Text("取消") }
-                    TextButton(onClick = {
-                        onConfirm(if (cleared) null else currentCrop(), weightValue)
-                    }) { Text("应用") }
+                    Spacer(Modifier.width(6.dp))
+                    Button(
+                        onClick = { onConfirm(if (cleared) null else currentCrop()) },
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 8.dp)
+                    ) { Text("应用") }
                 }
             }
         }
@@ -1626,15 +1746,4 @@ private fun isIgnoringBatteryOpt(context: Context): Boolean = try {
     false
 }
 
-@Composable
-fun AppTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    val ctx = LocalContext.current
-    val scheme = when {
-        Build.VERSION.SDK_INT >= 31 ->
-            if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
-        dark -> darkColorScheme()
-        else -> lightColorScheme()
-    }
-    MaterialTheme(colorScheme = scheme, content = content)
-}
+// 主题（配色 / 字号 / 圆角）已移到 ui/Theme.kt，这里只保留页面本身。
